@@ -19,11 +19,10 @@ public final class World {
     public final long lastPlayed;
     public final Long seed;
     public final List<Dimension> dimensions;
-    public final int[] spawn;        // x, y, z (overworld unless spawnDimension says otherwise)
-    public final String spawnDimension;
-    public final int spawnChunkRadius;
+    private final int[] spawn;       // x, y, z
+    private final String spawnDimension;
 
-    private World(Path dir, Map<String, Object> data, Long seed, List<Dimension> dims, int spawnChunkRadius) {
+    private World(Path dir, Map<String, Object> data, Long seed, List<Dimension> dims) {
         this.dir = dir;
         this.levelName = Optional.ofNullable(Nbt.string(data, "LevelName")).orElse(dir.getFileName().toString());
         Map<String, Object> ver = Nbt.compound(data, "Version");
@@ -41,8 +40,12 @@ public final class World {
             this.spawn = new int[] { (int) Nbt.number(data, "SpawnX", 0), (int) Nbt.number(data, "SpawnY", 64), (int) Nbt.number(data, "SpawnZ", 0) };
             this.spawnDimension = "minecraft:overworld";
         }
-        this.spawnChunkRadius = spawnChunkRadius;
     }
+
+    /** Name of a file that marks a world Upkeep is still writing. */
+    public static final String UNFINISHED = "upkeep-unfinished";
+
+    static boolean isUnfinished(Path dir) { return Files.exists(dir.resolve(UNFINISHED)); }
 
     public static boolean isWorld(Path dir) { return Files.isRegularFile(dir.resolve("level.dat")); }
 
@@ -63,7 +66,7 @@ public final class World {
         }
         if (seed == null && data.get("RandomSeed") instanceof Number n) seed = n.longValue();
 
-        return new World(dir, data, seed, findDimensions(dir), readSpawnChunkRadius(dir, data));
+        return new World(dir, data, seed, findDimensions(dir));
     }
 
     static List<Dimension> findDimensions(Path dir) throws IOException {
@@ -73,23 +76,20 @@ public final class World {
             try (Stream<Path> nss = Files.list(dims)) {
                 for (Path ns : (Iterable<Path>) nss::iterator) {
                     if (!Files.isDirectory(ns)) continue;
-                    try (Stream<Path> names = Files.walk(ns, 3)) {
-                        for (Path d : (Iterable<Path>) names::iterator) {
-                            if (!Files.isDirectory(d.resolve("region")) || d.equals(ns)) continue;
-                            String id = ns.getFileName() + ":" + ns.relativize(d).toString().replace('\\', '/');
-                            found.putIfAbsent(id, new Dimension(id, d, dir.relativize(d).toString().replace('\\', '/')));
-                        }
+                    for (Path d : dimensionFolders(ns, 3)) {
+                        String id = ns.getFileName() + ":" + ns.relativize(d).toString().replace('\\', '/');
+                        found.put(id, new Dimension(id, d));
                     }
                 }
             }
         }
         // pre-26 layout: overworld in the world root, Nether in DIM-1, End in DIM1
         if (!found.containsKey("minecraft:overworld") && Files.isDirectory(dir.resolve("region")))
-            found.put("minecraft:overworld", new Dimension("minecraft:overworld", dir, ""));
+            found.put("minecraft:overworld", new Dimension("minecraft:overworld", dir));
         if (!found.containsKey("minecraft:the_nether") && Files.isDirectory(dir.resolve("DIM-1/region")))
-            found.put("minecraft:the_nether", new Dimension("minecraft:the_nether", dir.resolve("DIM-1"), "DIM-1"));
+            found.put("minecraft:the_nether", new Dimension("minecraft:the_nether", dir.resolve("DIM-1")));
         if (!found.containsKey("minecraft:the_end") && Files.isDirectory(dir.resolve("DIM1/region")))
-            found.put("minecraft:the_end", new Dimension("minecraft:the_end", dir.resolve("DIM1"), "DIM1"));
+            found.put("minecraft:the_end", new Dimension("minecraft:the_end", dir.resolve("DIM1")));
 
         List<Dimension> out = new ArrayList<>();
         for (String id : List.of("minecraft:overworld", "minecraft:the_nether", "minecraft:the_end")) if (found.containsKey(id)) out.add(found.remove(id));
@@ -97,21 +97,17 @@ public final class World {
         return out;
     }
 
-    private static int readSpawnChunkRadius(Path dir, Map<String, Object> data) {
-        try {
-            Path gr = dir.resolve("data/minecraft/game_rules.dat");
-            if (Files.isRegularFile(gr)) {
-                Map<String, Object> g = Nbt.readFile(gr);
-                Map<String, Object> d = Optional.ofNullable(Nbt.compound(g, "data")).orElse(g);
-                for (String k : List.of("minecraft:spawn_chunk_radius", "spawn_chunk_radius"))
-                    if (d.get(k) != null) return Integer.parseInt(String.valueOf(d.get(k)).replaceAll("[^0-9-]", ""));
+    /** Folders below {@code parent} that hold a region folder. Doesn't list what is inside dimensions: that can be 10,000 files. */
+    private static List<Path> dimensionFolders(Path parent, int depth) throws IOException {
+        List<Path> out = new ArrayList<>();
+        if (depth == 0) return out;
+        try (Stream<Path> children = Files.list(parent)) {
+            for (Path child : children.filter(Files::isDirectory).sorted().toList()) {
+                if (Files.isDirectory(child.resolve("region"))) out.add(child);
+                else out.addAll(dimensionFolders(child, depth - 1));
             }
-            Map<String, Object> rules = Nbt.compound(data, "GameRules");
-            if (rules != null && rules.get("spawnChunkRadius") instanceof String s) return Integer.parseInt(s.trim());
-        } catch (Exception ignored) {
-            // fall back to the vanilla default
         }
-        return 2;
+        return out;
     }
 
     public Dimension dimension(String keyOrId) {
@@ -147,36 +143,44 @@ public final class World {
         return out;
     }
 
-    /** Places tied to players: {dimension id, x, y, z, label}. */
-    public List<Object[]> playerPlaces() {
-        List<Object[]> out = new ArrayList<>();
+    public enum LandmarkKind { PLAYER, BED, SPAWN, PEARL }
+
+    /** A spot tied to a player or the world: where they stand, respawn, or have an ender pearl in the air. */
+    public record Landmark(String dimension, int x, int y, int z, LandmarkKind kind) {}
+
+    public List<Landmark> landmarks() {
+        List<Landmark> out = new ArrayList<>();
+        out.add(new Landmark(spawnDimension, spawn[0], spawn[1], spawn[2], LandmarkKind.SPAWN));
         List<Path> files;
         try { files = playerFiles(); } catch (IOException e) { files = List.of(); }
-        for (Path p : files) {
-            try { // one unreadable player file must not hide the others
-                Map<String, Object> pl = Nbt.readFile(p);
-                String name = p.getFileName().toString().replace(".dat", "");
-                String dim = Optional.ofNullable(Nbt.string(pl, "Dimension")).orElse("minecraft:overworld");
-                int[] pos = Nbt.pos(pl.get("Pos"));
-                if (pos != null) out.add(new Object[] { dim, pos[0], pos[1], pos[2], "player " + name.substring(0, Math.min(8, name.length())) + " position" });
-                Map<String, Object> rs = Nbt.compound(pl, "respawn");
-                int[] rp = rs == null ? null : Nbt.pos(rs.get("pos"));
-                if (rp != null) out.add(new Object[] { Optional.ofNullable(Nbt.string(rs, "dimension")).orElse("minecraft:overworld"), rp[0], rp[1], rp[2], "respawn point" });
-                if (pl.containsKey("SpawnX"))
-                    out.add(new Object[] { Optional.ofNullable(Nbt.string(pl, "SpawnDimension")).orElse("minecraft:overworld"),
-                        (int) Nbt.number(pl, "SpawnX", 0), (int) Nbt.number(pl, "SpawnY", 0), (int) Nbt.number(pl, "SpawnZ", 0), "respawn point" });
-                NbtList pearls = Nbt.list(pl, "ender_pearls");
-                if (pearls != null)
-                    for (Object o : pearls) {
-                        int[] pp = Nbt.pos(o instanceof Map<?, ?> m ? m.get("Pos") : null);
-                        String pd = o instanceof Map<?, ?> m ? Nbt.string(m, "ender_pearl_dimension") : null;
-                        if (pp != null) out.add(new Object[] { pd == null ? dim : pd, pp[0], pp[1], pp[2], "thrown ender pearl" });
-                    }
+        for (Path file : files) {
+            try {
+                addPlayer(out, Nbt.readFile(file));
             } catch (IOException | RuntimeException ignored) {
-                // unreadable player data: no places from it
+                // one unreadable player file must not hide the others
             }
         }
-        out.add(new Object[] { spawnDimension, spawn[0], spawn[1], spawn[2], "world spawn" });
         return out;
+    }
+
+    private static void addPlayer(List<Landmark> out, Map<String, Object> player) {
+        String dimension = Optional.ofNullable(Nbt.string(player, "Dimension")).orElse("minecraft:overworld");
+        add(out, dimension, Nbt.pos(player.get("Pos")), LandmarkKind.PLAYER);
+        Map<String, Object> respawn = Nbt.compound(player, "respawn");
+        if (respawn != null) add(out, Nbt.string(respawn, "dimension"), Nbt.pos(respawn.get("pos")), LandmarkKind.BED);
+        if (player.containsKey("SpawnX")) {
+            int[] bed = { (int) Nbt.number(player, "SpawnX", 0), (int) Nbt.number(player, "SpawnY", 0), (int) Nbt.number(player, "SpawnZ", 0) };
+            add(out, Nbt.string(player, "SpawnDimension"), bed, LandmarkKind.BED);
+        }
+        NbtList pearls = Nbt.list(player, "ender_pearls");
+        if (pearls == null) return;
+        for (Object pearl : pearls) {
+            String at = Nbt.string(pearl, "ender_pearl_dimension");
+            if (pearl instanceof Map<?, ?> p) add(out, at == null ? dimension : at, Nbt.pos(p.get("Pos")), LandmarkKind.PEARL);
+        }
+    }
+
+    private static void add(List<Landmark> out, String dimension, int[] at, LandmarkKind kind) {
+        if (at != null) out.add(new Landmark(dimension == null ? "minecraft:overworld" : dimension, at[0], at[1], at[2], kind));
     }
 }

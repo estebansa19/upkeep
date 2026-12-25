@@ -1,9 +1,5 @@
 package io.github.estebansa19.upkeep.render;
 
-import io.github.estebansa19.upkeep.game.GameVersions;
-
-import javax.imageio.ImageIO;
-import java.awt.image.BufferedImage;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -48,11 +44,8 @@ public final class BlockColors {
                     String n = e.getName();
                     if (!n.startsWith("assets/minecraft/textures/block/") || !n.endsWith(".png")) continue;
                     try (InputStream in = zip.getInputStream(e)) {
-                        BufferedImage img = ImageIO.read(in);
-                        if (img != null) {
-                            int avg = average(img);
-                            if (avg != -1) tex.put(n.substring(32, n.length() - 4), avg);
-                        }
+                        int avg = average(Png.decode(in.readAllBytes()));
+                        if (avg != -1) tex.put(n.substring(32, n.length() - 4), avg);
                     }
                 }
             }
@@ -67,21 +60,18 @@ public final class BlockColors {
     }
 
     /** Average of the first animation frame (top square), weighted by alpha; -1 if fully transparent. */
-    private static int average(BufferedImage img) {
-        int w = img.getWidth(), h = Math.min(img.getHeight(), w);
+    private static int average(Png.Image img) {
+        int w = img.width(), h = Math.min(img.height(), w);
         long r = 0, g = 0, b = 0, a = 0;
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) {
-                int p = img.getRGB(x, y), al = p >>> 24;
+                int p = img.argb()[y * w + x], al = p >>> 24;
                 if (al < 16) continue;
                 r += (long) ((p >> 16) & 255) * al; g += (long) ((p >> 8) & 255) * al; b += (long) (p & 255) * al; a += al;
             }
         if (a == 0) return -1;
         return (int) (r / a) << 16 | (int) (g / a) << 8 | (int) (b / a);
     }
-
-    /** Looks for a client jar matching {@code version} in common launcher folders, else the newest one found. */
-    public static Path findClientJar(String version) { return GameVersions.findClientJar(version); }
 
     /** RGB for a block id such as "minecraft:oak_stairs". */
     public int color(String id) {

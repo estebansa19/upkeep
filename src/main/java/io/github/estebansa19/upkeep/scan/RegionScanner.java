@@ -5,206 +5,251 @@ import io.github.estebansa19.upkeep.nbt.Nbt;
 import io.github.estebansa19.upkeep.nbt.NbtList;
 import io.github.estebansa19.upkeep.region.RegionFile;
 import io.github.estebansa19.upkeep.render.BlockColors;
+import io.github.estebansa19.upkeep.scan.RegionData.StructureRef;
+import io.github.estebansa19.upkeep.scan.StructureIndex.Piece;
 import io.github.estebansa19.upkeep.world.Dimension;
 
 import java.io.IOException;
-import java.nio.file.*;
-import java.util.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
-/** Reads one region once: renders its 512x512 top-down image and collects the per-chunk facts. */
+/** Reads one region once: draws its 512x512 top-down map and collects what each chunk holds. */
 final class RegionScanner {
-    private RegionScanner() {}
-
-    static final int BUILD_MIN_BLOCKS = 6;
+    static final int TILE = 512;
     private static final int VOID = 0xFF0B0B12;
+    /** Players who spent this long near a structure live there, so its filled chests are theirs. */
+    private static final int LIVED_IN_SECONDS = 30 * 60;
 
     record Result(RegionData data, int[] argb) {}
 
-    static Result scan(Dimension dim, int rx, int rz, BlockColors colors, StructureIndex structures) throws IOException {
-        RegionData d = new RegionData(rx, rz);
-        int[] argb = new int[512 * 512];
-        int[] height = new int[512 * 512];
+    private final Dimension dimension;
+    private final BlockColors colors;
+    private final StructureIndex structureIndex;
+    private final RegionData data;
+    private final int[] argb = new int[TILE * TILE];
+    private final int[] height = new int[TILE * TILE];
+    private final Map<Integer, List<Piece>> piecesOf = new HashMap<>();
+
+    private RegionScanner(Dimension dimension, int rx, int rz, BlockColors colors, StructureIndex structureIndex) {
+        this.dimension = dimension;
+        this.colors = colors;
+        this.structureIndex = structureIndex;
+        this.data = new RegionData(rx, rz);
         Arrays.fill(height, Integer.MIN_VALUE);
-        @SuppressWarnings("unchecked") List<int[]>[] boxesOf = new List[1024];
-
-        Path rp = dim.regionPath("region", rx, rz);
-        if (Files.exists(rp)) {
-            try (RegionFile rf = RegionFile.open(rp)) {
-                for (int idx = 0; idx < 1024; idx++) {
-                    if (!rf.has(idx)) continue;
-                    int cx = d.cx(idx), cz = d.cz(idx);
-                    Chunk c;
-                    try {
-                        Map<String, Object> nbt = rf.nbt(idx);
-                        c = new Chunk(cx, cz, nbt);
-                    } catch (IOException | RuntimeException e) {
-                        d.state[idx] = RegionData.BROKEN;
-                        d.errors.add("chunk " + cx + "," + cz + ": " + e.getMessage());
-                        continue;
-                    }
-                    try {
-                        boxesOf[idx] = chunk(c, idx, d, structures);
-                        render(c, dim.hasCeiling(), colors, argb, height, idx, d);
-                    } catch (RuntimeException e) {
-                        d.errors.add("chunk " + cx + "," + cz + ": " + e);
-                    }
-                }
-            }
-        }
-        Path ep = dim.regionPath("entities", rx, rz);
-        if (Files.exists(ep)) {
-            try (RegionFile ef = RegionFile.open(ep)) {
-                for (int idx = 0; idx < 1024; idx++) {
-                    if (!ef.has(idx)) continue;
-                    try {
-                        Map<String, Object> nbt = ef.nbt(idx);
-                        NbtList ents = Nbt.list(nbt, "Entities");
-                        if (ents != null) for (Object o : ents) entity(o, idx, d, boxesOf[idx]);
-                    } catch (IOException | RuntimeException e) {
-                        d.errors.add("entities " + d.cx(idx) + "," + d.cz(idx) + ": " + e.getMessage());
-                    }
-                }
-            }
-        }
-        shade(argb, height);
-        for (int i = 0; i < 1024; i++) {
-            int r = 0;
-            if (d.playerBlocks[i] >= BUILD_MIN_BLOCKS) r |= RegionData.R_BUILD;
-            if (d.playerBlockEntities[i] > 0) r |= RegionData.R_STORAGE;
-            if (d.playerEntities[i] > 0) r |= RegionData.R_MOBS;
-            if (d.portalBlocks[i] > 0) r |= RegionData.R_PORTAL;
-            d.reasons[i] = r;
-        }
-        return new Result(d, argb);
     }
 
-    /** Facts from the chunk NBT; returns the structure piece boxes that touch this chunk. */
-    private static List<int[]> chunk(Chunk c, int idx, RegionData d, StructureIndex structures) {
-        d.state[idx] = c.isFull() ? RegionData.FULL : RegionData.PROTO;
-        d.dataVersion[idx] = c.dataVersion;
-        d.inhabitedSec[idx] = (int) Math.min(Integer.MAX_VALUE, c.inhabitedTime / 20);
-        d.blending[idx] = (byte) (c.hasBlendingData() ? 1 : 0);
+    static Result scan(Dimension dimension, int rx, int rz, BlockColors colors, StructureIndex structureIndex) throws IOException {
+        RegionScanner scanner = new RegionScanner(dimension, rx, rz, colors, structureIndex);
+        scanner.scanChunks();
+        scanner.scanEntities();
+        scanner.addSizes("poi");
+        return new Result(scanner.data, shaded(scanner.argb, scanner.height));
+    }
 
-        int x0 = c.cx * 16, z0 = c.cz * 16;
-        List<int[]> boxes = new ArrayList<>();
-        Map<String, List<int[]>> starts = c.structureStarts();
-        if (!starts.isEmpty()) {
-            d.starts.put(idx, new ArrayList<>(starts.keySet()));
-            structures.remember(c.cx, c.cz, starts);
-        }
-        Map<String, List<int[]>> refs = c.structureReferences();
-        if (!refs.isEmpty()) {
-            List<String[]> l = new ArrayList<>();
-            for (Map.Entry<String, List<int[]>> e : refs.entrySet())
-                for (int[] s : e.getValue()) {
-                    l.add(new String[] { e.getKey(), String.valueOf(s[0]), String.valueOf(s[1]) });
-                    for (int[] b : structures.boxes(e.getKey(), s[0], s[1]))
-                        if (b[0] - 1 <= x0 + 15 && b[3] + 1 >= x0 && b[2] - 1 <= z0 + 15 && b[5] + 1 >= z0) boxes.add(b);
+    private void scanChunks() throws IOException {
+        Path path = dimension.regionPath("region", data.rx, data.rz);
+        if (!Files.exists(path)) return;
+        try (RegionFile region = RegionFile.open(path)) {
+            for (int i = 0; i < 1024; i++) {
+                if (!region.has(i)) continue;
+                data.kilobytes[i] += region.kilobytes(i);
+                try {
+                    Chunk chunk = new Chunk(data.cx(i), data.cz(i), region.nbt(i));
+                    collect(chunk, i);
+                    draw(chunk, i);
+                } catch (IOException | RuntimeException e) {
+                    data.state[i] = RegionData.DAMAGED;
                 }
-            d.references.put(idx, l);
+            }
         }
-        for (List<int[]> bl : starts.values())
-            for (int[] b : bl) if (b[0] - 1 <= x0 + 15 && b[3] + 1 >= x0 && b[2] - 1 <= z0 + 15 && b[5] + 1 >= z0) boxes.add(b);
+    }
 
-        for (Chunk.Section s : c.sections()) {
-            int n = s.paletteSize();
-            byte[] kind = null; // 1 player block, 2 portal-ish
-            for (int p = 0; p < n; p++) {
-                String id = s.paletteId(p);
-                byte k = BlockRules.isNetherPortal(id) || BlockRules.isEndPortal(id) ? (byte) 2 : BlockRules.isPlayerBlock(id) ? (byte) 1 : 0;
-                if (k != 0) { if (kind == null) kind = new byte[n]; kind[p] = k; }
-            }
-            if (kind == null) continue;
-            for (int i = 0; i < 4096; i++) {
-                int k = kind[s.paletteIndex(i)];
-                if (k == 0) continue;
-                if (k == 2) { d.portalBlocks[idx]++; continue; }
-                int x = x0 + (i & 15), y = s.y * 16 + (i >> 8), z = z0 + ((i >> 4) & 15);
-                if (inside(boxes, x, y, z)) d.structureBlocks[idx]++; else d.playerBlocks[idx]++;
+    private void scanEntities() throws IOException {
+        Path path = dimension.regionPath("entities", data.rx, data.rz);
+        if (!Files.exists(path)) return;
+        try (RegionFile region = RegionFile.open(path)) {
+            for (int i = 0; i < 1024; i++) {
+                if (!region.has(i)) continue;
+                data.kilobytes[i] += region.kilobytes(i);
+                try {
+                    NbtList entities = Nbt.list(region.nbt(i), "Entities");
+                    if (entities != null) for (Object entity : entities) collectEntity(entity, i);
+                } catch (IOException | RuntimeException e) {
+                    // damaged entity data: the chunk's blocks still tell whose it is
+                }
             }
         }
+    }
+
+    private void addSizes(String kind) throws IOException {
+        Path path = dimension.regionPath(kind, data.rx, data.rz);
+        if (!Files.exists(path)) return;
+        try (RegionFile region = RegionFile.open(path)) {
+            for (int i = 0; i < 1024; i++) if (region.has(i)) data.kilobytes[i] += region.kilobytes(i);
+        }
+    }
+
+    // ------------------------------------------------------------------ what a chunk holds
+
+    private void collect(Chunk c, int i) {
+        data.state[i] = c.isFull() ? RegionData.FULL : RegionData.UNFINISHED;
+        data.dataVersion[i] = c.dataVersion;
+        data.seconds[i] = (int) Math.min(Integer.MAX_VALUE, c.inhabitedTime / 20);
+        data.blending[i] = (byte) (c.hasBlendingData() ? 1 : 0);
+        List<Piece> pieces = structurePieces(c, i);
+        piecesOf.put(i, pieces);
+        countBlocks(c, i, pieces);
+
+        boolean livedIn = data.seconds[i] >= LIVED_IN_SECONDS;
         for (Map<String, Object> be : c.blockEntities()) {
-            int x = (int) Nbt.number(be, "x", x0), y = (int) Nbt.number(be, "y", 0), z = (int) Nbt.number(be, "z", z0);
-            if (BlockRules.isPlayerBlockEntity(be, inside(boxes, x, y, z))) d.playerBlockEntities[idx]++;
-            if (BlockRules.isContainerWithItems(be)) d.containersWithItems[idx]++;
-            if ("minecraft:end_gateway".equals(Nbt.string(be, "id"))) {
+            int x = (int) Nbt.number(be, "x", c.cx * 16), y = (int) Nbt.number(be, "y", 0), z = (int) Nbt.number(be, "z", c.cz * 16);
+            if (BlockRules.isPlayerBlockEntity(be, inStructure(pieces, x, y, z), livedIn)) {
+                data.workstations[i]++;
+                if (BlockRules.isFilledContainer(be)) data.filledContainers[i]++;
+            }
+            if (BlockRules.shortId(be).equals("end_gateway")) {
                 int[] exit = Nbt.pos(be.containsKey("exit_portal") ? be.get("exit_portal") : be.get("ExitPortal"));
-                if (exit != null) d.gatewayExits.add(exit);
+                if (exit != null) data.gatewayExits.add(exit);
             }
         }
-        for (Map<String, Object> e : c.legacyEntities()) entity(e, idx, d, boxes);
-        return boxes;
+        for (Map<String, Object> entity : c.legacyEntities()) collectEntity(entity, i);
     }
 
-    private static void entity(Object o, int idx, RegionData d, List<int[]> boxes) {
-        if (!(o instanceof Map<?, ?> m)) return;
-        @SuppressWarnings("unchecked") Map<String, Object> e = (Map<String, Object>) m;
-        int[] p = Nbt.pos(e.get("Pos"));
-        boolean inStructure = p != null && boxes != null && inside(boxes, p[0], p[1], p[2]);
-        if (BlockRules.isPlayerEntity(e, inStructure)) d.playerEntities[idx]++;
-        if (BlockRules.isVillager(e)) d.villagers[idx]++;
-        NbtList passengers = Nbt.list(e, "Passengers");
-        if (passengers != null) for (Object q : passengers) entity(q, idx, d, boxes);
+    private List<Piece> structurePieces(Chunk c, int i) {
+        List<Piece> pieces = new ArrayList<>();
+        Map<String, List<int[]>> starts = c.structureStarts();
+        if (!starts.isEmpty()) structureIndex.remember(c.cx, c.cz, starts);
+        starts.forEach((id, boxes) -> addPieces(pieces, id, boxes, c));
+        List<StructureRef> refs = new ArrayList<>();
+        c.structureReferences().forEach((id, startChunks) -> {
+            for (int[] s : startChunks) {
+                refs.add(new StructureRef(id, s[0], s[1]));
+                if (s[0] != c.cx || s[1] != c.cz) addPieces(pieces, id, structureIndex.boxes(id, s[0], s[1]), c);
+            }
+        });
+        if (!refs.isEmpty()) data.structures.put(i, refs);
+        return pieces;
     }
 
-    /**
-     * Inside a structure piece's footprint. Height is ignored and a 1-block margin added on purpose: structures place
-     * blocks outside their stored boxes (mineshaft support planks below, chains above, village foundations).
-     */
-    private static boolean inside(List<int[]> boxes, int x, int y, int z) {
-        for (int[] b : boxes) if (x >= b[0] - 1 && x <= b[3] + 1 && z >= b[2] - 1 && z <= b[5] + 1) return true;
+    private static void addPieces(List<Piece> pieces, String id, List<int[]> boxes, Chunk c) {
+        for (int[] box : boxes) {
+            Piece piece = new Piece(id, box);
+            if (piece.touchesChunk(c.cx, c.cz)) pieces.add(piece);
+        }
+    }
+
+    private static boolean inStructure(List<Piece> pieces, int x, int y, int z) {
+        for (Piece p : pieces) if (p.contains(x, y, z)) return true;
         return false;
     }
 
-    private static void render(Chunk c, boolean ceiling, BlockColors colors, int[] argb, int[] height, int idx, RegionData d) {
-        int[] hm = c.heightmap("WORLD_SURFACE");
-        int minY = c.minY(), maxY = minY;
-        for (Chunk.Section s : c.sections()) maxY = Math.max(maxY, s.y * 16 + 15);
-        int px0 = (idx & 31) * 16, pz0 = (idx >> 5) * 16;
-        int water = 0;
+    private void countBlocks(Chunk c, int i, List<Piece> pieces) {
+        boolean overworld = dimension.id.equals("minecraft:overworld");
+        int cobblestone = 0;
+        Map<String, Integer> unknown = new HashMap<>();
+        for (Chunk.Section s : c.sections()) {
+            int n = s.paletteSize();
+            boolean[] matters = new boolean[n];
+            boolean any = false;
+            for (int p = 0; p < n; p++) {
+                String id = s.paletteId(p);
+                matters[p] = isPortal(id) || id.equals("minecraft:cobblestone") || BlockRules.origin(id, overworld) != BlockRules.Origin.NATURAL;
+                any |= matters[p];
+            }
+            if (!any) continue;
+            for (int b = 0; b < 4096; b++) {
+                int p = s.paletteIndex(b);
+                if (!matters[p]) continue;
+                String id = s.paletteId(p);
+                if (isPortal(id)) { data.portalBlocks[i]++; continue; }
+                if (explained(pieces, id, c.cx * 16 + (b & 15), s.y * 16 + (b >> 8), c.cz * 16 + (b >> 4 & 15))) continue;
+                if (id.equals("minecraft:cobblestone")) cobblestone++;
+                else if (BlockRules.origin(id, overworld) == BlockRules.Origin.PLACED) data.placedBlocks[i]++;
+                else unknown.merge(id, 1, Integer::sum);
+            }
+        }
+        data.placedBlocks[i] += Math.max(0, cobblestone - BlockRules.DUNGEON_COBBLESTONE);
+        unknown.forEach((id, count) -> data.unknownBlocks.add(new RegionData.UnknownBlock(i, id, count)));
+    }
+
+    private static boolean explained(List<Piece> pieces, String id, int x, int y, int z) {
+        for (Piece p : pieces) if (p.explains(id, x, y, z)) return true;
+        return false;
+    }
+
+    /** Nether portals and activated End portals (strongholds generate a few eyes, never all twelve). */
+    private static boolean isPortal(String id) { return id.equals("minecraft:nether_portal") || id.equals("minecraft:end_portal"); }
+
+    private void collectEntity(Object o, int i) {
+        if (!(o instanceof Map<?, ?> raw)) return;
+        @SuppressWarnings("unchecked") Map<String, Object> entity = (Map<String, Object>) raw;
+        int[] at = Nbt.pos(entity.get("Pos"));
+        boolean inStructure = at != null && inStructure(piecesOf.getOrDefault(i, List.of()), at[0], at[1], at[2]);
+        if (BlockRules.isOwnedMob(entity, inStructure)) data.ownedMobs[i]++;
+        else if (BlockRules.isTrader(entity)) data.traders[i]++;
+        else if (BlockRules.isPlacedObject(entity, inStructure)) data.placedObjects[i]++;
+        NbtList passengers = Nbt.list(entity, "Passengers");
+        if (passengers != null) for (Object passenger : passengers) collectEntity(passenger, i);
+    }
+
+    // ------------------------------------------------------------------ the map
+
+    private void draw(Chunk c, int i) {
+        int[] surface = c.heightmap("WORLD_SURFACE");
+        int minY = c.minY(), left = (i & 31) * 16, top = (i >> 5) * 16, fluid = 0;
         for (int lz = 0; lz < 16; lz++)
             for (int lx = 0; lx < 16; lx++) {
-                int y = hm != null ? Math.min(hm[lz * 16 + lx], maxY) : maxY;
-                if (ceiling) {
-                    y = Math.min(y, minY + 110);
-                    while (y > minY && !BlockRules.isAirLike(c.block(lx, y, lz))) y--;
-                }
-                String id = "minecraft:air";
-                for (; y >= minY; y--) { id = c.block(lx, y, lz); if (!BlockRules.isAirLike(id)) break; }
-                int pi = (pz0 + lz) * 512 + px0 + lx;
-                if (y < minY) { argb[pi] = VOID; continue; }
+                int y = topBlock(c, lx, lz, surface == null ? c.maxY() : Math.min(surface[lz * 16 + lx], c.maxY()));
+                int pixel = (top + lz) * TILE + left + lx;
+                if (y < minY) { argb[pixel] = VOID; continue; }
+                String id = c.block(lx, y, lz);
                 int rgb = colors.color(id);
-                if (BlockRules.isWaterLike(id)) {
-                    int depth = 0;
-                    for (int yy = y - 1; yy > minY && depth < 16 && BlockRules.isWaterLike(c.block(lx, yy, lz)); yy--) depth++;
-                    rgb = shade(rgb, 1.1 - Math.min(depth, 12) * 0.04);
-                    if (lz == 0 || lz == 15 || lx == 0 || lx == 15)
-                        water |= (lz == 0 ? 1 : 0) | (lz == 15 ? 2 : 0) | (lx == 0 ? 4 : 0) | (lx == 15 ? 8 : 0);
-                } else if (id.equals("minecraft:lava") && (lz == 0 || lz == 15 || lx == 0 || lx == 15)) {
-                    water |= (lz == 0 ? 1 : 0) | (lz == 15 ? 2 : 0) | (lx == 0 ? 4 : 0) | (lx == 15 ? 8 : 0);
-                }
-                argb[pi] = 0xFF000000 | rgb;
-                height[pi] = y;
+                boolean water = BlockRules.isWaterLike(id);
+                if (water) rgb = shade(rgb, 1.1 - Math.min(waterDepth(c, lx, y, lz), 12) * 0.04);
+                if (water || id.equals("minecraft:lava")) fluid |= (lz == 0 ? 1 : 0) | (lz == 15 ? 2 : 0) | (lx == 0 ? 4 : 0) | (lx == 15 ? 8 : 0);
+                argb[pixel] = 0xFF000000 | rgb;
+                height[pixel] = y;
             }
-        d.waterEdges[idx] = (byte) water;
+        data.fluidEdges[i] = (byte) fluid;
     }
 
-    private static void shade(int[] argb, int[] height) {
+    /** The y of the block seen from above, starting at {@code y}; below the world when there is none. */
+    private int topBlock(Chunk c, int lx, int lz, int y) {
+        int minY = c.minY();
+        if (dimension.hasCeiling()) { // start in the open air under the bedrock roof
+            y = Math.min(y, minY + 110);
+            while (y > minY && !BlockRules.isAirLike(c.block(lx, y, lz))) y--;
+        }
+        for (y = c.skipEmptySections(y); y >= minY; y = c.skipEmptySections(y - 1)) if (!BlockRules.isAirLike(c.block(lx, y, lz))) return y;
+        return y;
+    }
+
+    private static int waterDepth(Chunk c, int lx, int y, int lz) {
+        int depth = 0;
+        while (depth < 12 && y - depth - 1 > c.minY() && BlockRules.isWaterLike(c.block(lx, y - depth - 1, lz))) depth++;
+        return depth;
+    }
+
+    /** Lights slopes from the north-west, so hills and valleys can be read from above. */
+    private static int[] shaded(int[] argb, int[] height) {
         int[] out = argb.clone();
-        for (int z = 0; z < 512; z++)
-            for (int x = 0; x < 512; x++) {
-                int i = z * 512 + x, h = height[i];
-                if (h == Integer.MIN_VALUE) continue;
-                int hn = z > 0 && height[i - 512] != Integer.MIN_VALUE ? height[i - 512] : h;
-                int hw = x > 0 && height[i - 1] != Integer.MIN_VALUE ? height[i - 1] : h;
-                double f = 1 + Math.max(-0.3, Math.min(0.3, ((h - hn) + (h - hw)) * 0.05));
-                out[i] = 0xFF000000 | shade(argb[i] & 0xFFFFFF, f);
-            }
-        System.arraycopy(out, 0, argb, 0, argb.length);
+        for (int i = 0; i < argb.length; i++) {
+            int h = height[i];
+            if (h == Integer.MIN_VALUE) continue;
+            int north = i >= TILE && height[i - TILE] != Integer.MIN_VALUE ? height[i - TILE] : h;
+            int west = i % TILE > 0 && height[i - 1] != Integer.MIN_VALUE ? height[i - 1] : h;
+            out[i] = 0xFF000000 | shade(argb[i], 1 + Math.max(-0.3, Math.min(0.3, (h - north + h - west) * 0.05)));
+        }
+        return out;
     }
 
-    static int shade(int rgb, double f) {
-        int r = (int) Math.min(255, ((rgb >> 16) & 255) * f), g = (int) Math.min(255, ((rgb >> 8) & 255) * f), b = (int) Math.min(255, (rgb & 255) * f);
+    private static int shade(int rgb, double factor) {
+        int r = (int) Math.min(255, (rgb >> 16 & 255) * factor), g = (int) Math.min(255, (rgb >> 8 & 255) * factor), b = (int) Math.min(255, (rgb & 255) * factor);
         return r << 16 | g << 8 | b;
     }
 }

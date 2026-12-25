@@ -57,7 +57,7 @@ public final class WorldFinder {
     private static void addSaves(List<Found> out, Path saves, String launcher, String instance) {
         if (!Files.isDirectory(saves)) return;
         try (Stream<Path> s = Files.list(saves)) {
-            for (Path w : (Iterable<Path>) s::iterator) if (World.isWorld(w)) out.add(new Found(w.toAbsolutePath().normalize(), launcher, instance));
+            for (Path w : (Iterable<Path>) s::iterator) if (World.isWorld(w) && !World.isUnfinished(w)) out.add(new Found(w.toAbsolutePath().normalize(), launcher, instance));
         } catch (IOException ignored) {
             // unreadable saves folder
         }
