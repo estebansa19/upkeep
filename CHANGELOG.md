@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.0 (not released yet)
+
+One screen instead of three tabs: pick a world, look at what stays, create the new one.
+
+- **Places.** What you built is found when a world opens and grouped into places like Home, Storage or Farm, each with a picture and
+  a switch. They are kept without a click, and new builds join them the next time, until you change something yourself.
+- **Always checked.** One line says whether something of yours would be lost, after every change. No dry run to remember.
+- **The map** shows what stays bright and what goes dark. New: time spent as a heat map in one color, pictures of the places,
+  keyboard control, and light mode.
+- **Create new world** asks for a name, a version, and smooth or exact borders. It can be cancelled, survives a reload, and gives
+  the folder its real name only when everything was checked.
+- Upkeep opens in its own window and quits when you close it.
+- Suggestions are far more precise. Fixed: moss carpets counted as builds; builds above or below a structure, chests you filled in
+  a village, everyday blocks and modded blocks were missed.
+- Fixed: warnings about spawn, players and the End were skipped when the world wasn't read yet; one damaged chunk stopped the whole
+  copy; exact borders changed the difficulty and dropped data packs; big selections were not saved when the page closed; saving
+  could fail on Windows while another program looked at the file.
+- New warnings: builds right next to new land, and places where you spent an hour or more that aren't kept.
+- Much faster: writing uses all cores, and an opened world is remembered.
+- No more `java.desktop`, no server jar of your own (Upkeep downloads the official one), and one build program (`java build.java`).
+- Choices made with 0.1 are still loaded.
+
 ## 0.1.0 (2026-11-02)
 
 First version, named Upkeep (it was called Chunk Keeper while it was being built).

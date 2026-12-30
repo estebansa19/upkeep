@@ -11,7 +11,7 @@ import { findBrowser, Page, until } from './browser.mjs';
 const { UPKEEP_JAVA, UPKEEP_JAR, UPKEEP_TEST_CLASS_PATH, CI } = process.env;
 const skip = !findBrowser() && !CI ? 'no Chrome or Edge here' : !UPKEEP_JAR ? 'run it through build.java' : false;
 
-test('the app', { skip }, async (t) => {
+test('the app', { skip, timeout: 180_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), 'upkeep-page-')), saves = join(folder, 'saves'), world = join(saves, 'Demo'), data = join(folder, 'data');
   await mkdir(saves);
   execFileSync(UPKEEP_JAVA, ['-cp', UPKEEP_TEST_CLASS_PATH, 'io.github.estebansa19.upkeep.DemoWorld', world]);
@@ -19,13 +19,14 @@ test('the app', { skip }, async (t) => {
     stdio: ['ignore', 'pipe', 'inherit'],
     env: { ...process.env, APPDATA: folder }, // with user.home: it must never find the worlds of whoever runs this
   });
-  const address = await new Promise((resolve) => upkeep.stdout.on('data', (d) => { const m = /http:\S+/.exec(d); if (m) resolve(m[0]); }));
-  const page = await Page.open(address);
+  let page = null;
   t.after(async () => {
-    await page.close();
+    await page?.close();
     upkeep.kill();
     await rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
+  const address = await new Promise((resolve) => upkeep.stdout.on('data', (d) => { const m = /http:\S+/.exec(d); if (m) resolve(m[0]); }));
+  page = await Page.open(address);
 
   const saved = async () => {
     const [own] = await readdir(join(data, 'worlds')), file = join(data, 'worlds', own, 'selections', 'overworld.csv');

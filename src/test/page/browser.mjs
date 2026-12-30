@@ -32,19 +32,28 @@ export class Page {
   #calls = new Map();
   #id = 0;
 
-  static async open(url, { width = 1360, height = 860, dark = true } = {}) {
+  static async open(url, options = {}) {
     const page = new Page();
-    page.#profile = await mkdtemp(join(tmpdir(), 'upkeep-chrome-'));
-    page.#process = spawn(findBrowser(), ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${page.#profile}`, '--no-first-run', '--no-sandbox',
-      '--force-color-profile=srgb', `--window-size=${width},${height}`, 'about:blank'], { stdio: 'ignore' });
-    const portFile = join(page.#profile, 'DevToolsActivePort');
-    const port = await until('the browser', async () => existsSync(portFile) && (await readFile(portFile, 'utf8')).split('\n')[0]);
-    const target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page');
-    await page.#connect(target.webSocketDebuggerUrl);
-    await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-    await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
-    await page.send('Page.navigate', { url });
+    try {
+      await page.#start(url, options);
+    } catch (e) {
+      await page.close();
+      throw e;
+    }
     return page;
+  }
+
+  async #start(url, { width = 1360, height = 860, dark = true }) {
+    this.#profile = await mkdtemp(join(tmpdir(), 'upkeep-chrome-'));
+    this.#process = spawn(findBrowser(), ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${this.#profile}`, '--no-first-run', '--no-sandbox',
+      '--force-color-profile=srgb', `--window-size=${width},${height}`, 'about:blank'], { stdio: 'ignore' });
+    const portFile = join(this.#profile, 'DevToolsActivePort');
+    const port = await until('the browser', async () => existsSync(portFile) && (await readFile(portFile, 'utf8')).split('\n')[0], 90); // the first start on a new machine is slow
+    const target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page');
+    await this.#connect(target.webSocketDebuggerUrl);
+    await this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await this.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await this.send('Page.navigate', { url });
   }
 
   async #connect(address) {
@@ -115,6 +124,7 @@ export class Page {
   }
 
   async type(selector, text) {
+    await this.find(selector);
     await this.run((s) => { const e = document.querySelector(s); e.focus(); e.select(); }, selector);
     await this.send('Input.insertText', { text });
   }
@@ -122,8 +132,10 @@ export class Page {
   async screenshot() { return Buffer.from((await this.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'); }
 
   async close() {
-    await this.send('Browser.close').catch(() => {});
-    await new Promise((resolve) => { if (this.#process.exitCode !== null) resolve(); else this.#process.on('exit', resolve); });
+    const gone = new Promise((resolve) => { if (this.#process.exitCode !== null) resolve(); else this.#process.on('exit', resolve); });
+    if (this.#socket) this.send('Browser.close').catch(() => {});
+    else this.#process.kill();
+    await gone;
     await rm(this.#profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }

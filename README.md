@@ -2,13 +2,13 @@
 
 **Keep what you built. Regenerate the rest.**
 
-Got an old Minecraft: Java Edition world and want the new biomes and structures? Upkeep shows a map of your world, you
-mark the chunks you want to keep (it suggests your builds for you), and it makes a **copy** of the world with just
-those chunks. Minecraft fills in everything else with brand-new terrain as you explore.
+Got an old Minecraft: Java Edition world and want the new biomes and structures? Upkeep finds everything you built, shows
+it on a map, and makes a **copy** of the world with just that land. Minecraft fills in the rest with brand-new terrain as
+you explore.
 
 Your original world is never touched.
 
-![Upkeep's map of a world, with the chunks that look like your work outlined in orange](docs/img/map-suggestions.png)
+![Upkeep showing a world: the places it found stay bright, everything dark is generated again](docs/img/plan.png)
 
 ## Get it
 
@@ -22,34 +22,32 @@ If Windows says "Windows protected your PC", click **More info** → **Run anywa
 **macOS / Linux:** download `upkeep-<version>.jar` and run `java -jar upkeep-<version>.jar` (Java 21+).
 
 **Uninstall:** delete the `Upkeep` folder you extracted (or the jar) and the `Upkeep` folder in your user folder
-(`C:\Users\<you>\Upkeep` on Windows, `~/Upkeep` elsewhere), which holds your selections and the map cache. Upkeep
+(`C:\Users\<you>\Upkeep` on Windows, `~/Upkeep` elsewhere), which holds your choices and the map cache. Upkeep
 installs nothing else.
 
 ## Use it
 
-1. **Close Minecraft** and start Upkeep. This little window pops up and your browser opens the Upkeep page.
-
-   <img src="docs/img/running-window.png" width="351" alt="The small Upkeep is running window">
-
-2. **Pick your world** from the list.
-3. **Click Keep suggested chunks.** Your builds, farms, chests and portals are found for you. Paint more with the brush
-   if you want.
-4. **Review → Run dry run** to double-check nothing important gets lost.
-5. **Apply → Create regenerated copy.** A new world called "<world> (regenerated)" shows up next to the old one.
+1. Start Upkeep and **pick your world**.
+2. **Look at the list of places it found.** They stay, everything dark on the map becomes new land. Switch a place off, or
+   paint on the map to keep more.
+3. **Click Create new world.** "<world> (regenerated)" shows up next to the old one.
 
 Open Minecraft, load the new world, and go exploring.
 
-| Dry run | Done |
+| It tells you what would be lost | You choose the name, version and border |
 |---|---|
-| ![The dry run lists what will happen and anything to check](docs/img/dry-run.png) | ![The Apply tab after the copy was written and verified](docs/img/apply-done.png) |
+| ![A place was switched off, so Upkeep says what would be lost and offers to keep it](docs/img/lost.png) | ![The Create new world dialog](docs/img/create.png) |
 
 ## Good to know
 
-- Everything runs on your computer. Upkeep has no telemetry and doesn't go online, unless you click **Download from
-  Mojang** for sharp borders (it then downloads the official Minecraft server from Mojang).
-- Keep the small "Upkeep is running" window open while you work. Closing it stops Upkeep.
+- Everything runs on your computer. Upkeep has no telemetry and doesn't go online, unless you click **Accept the EULA
+  and download** for exact borders (it then downloads the official Minecraft server from Mojang).
+- Close Upkeep's window and it quits. It never quits while it is writing a world.
+- Your choices are remembered. Play some more, open the world in Upkeep again, and new builds are already on the list.
 - Works with worlds from 1.18 on, from the Minecraft Launcher, Prism, CurseForge, Modrinth, or any world folder.
-- New land blends into the old by default. Want a clean edge instead? Pick **Sharp** borders on the Apply tab.
+- New land blends into the old by default. Want a clean edge instead? Pick **Exact** when you create the world.
+- Upkeep recognizes blocks, chests, pets, villagers, beds and portals, but not digging or landscaping. It points out where
+  you spent an hour or more without building, so you can decide.
 
 Want more? The [guide](docs/guide.md) has every feature, keyboard shortcuts, what to expect at the borders, limitations
 and how to build from source. [How it works](docs/how-it-works.md) has the deep dive.
