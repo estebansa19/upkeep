@@ -104,11 +104,14 @@ public final class Main {
     /** The address of an Upkeep already running on one of the ports this one would try, or null. */
     static String findRunning(int port) {
         for (int p = port; p <= port + 3; p++) {
-            if (isFree(p)) continue;
+            long t0 = System.nanoTime(); boolean free = isFree(p); System.out.println("DIAG port " + p + " free " + free + " after " + (System.nanoTime() - t0) / 1000000 + " ms");
+            if (free) continue;
             String url = "http://127.0.0.1:" + p + "/";
             try {
                 if (send(url + WebServer.PING.substring(1), null, null).equals(WebServer.PING_REPLY)) return url;
+                System.out.println("DIAG other answer");
             } catch (IOException ignored) {
+                System.out.println("DIAG " + ignored + " after " + (System.nanoTime() - t0) / 1000000 + " ms");
                 // nothing (or something else) on that port
             }
         }
