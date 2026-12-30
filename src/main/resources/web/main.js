@@ -185,7 +185,12 @@ const LAND_AGAIN = 200, LOOK_AGAIN = 400, TIMES = 12;
 
 /** Shows the places in what was read so far. Only when all of it is known they can be changed. */
 async function lookForPlaces(d) {
-  if (d.planned || d.loaded === 0 || performance.now() < d.lookAt) return;
+  if (d.planned || d.loaded === 0 || app.dimensions.get(d.key) !== d) return;
+  const early = d.lookAt - performance.now();
+  if (early > 0) { // the next region can take a while
+    if (early < Infinity) d.look ??= setTimeout(() => { d.look = null; lookForPlaces(d); }, early);
+    return;
+  }
   d.lookAt = Infinity;
   const { round } = d, since = performance.now(), plan = await get('found', { dimension: d.key }).catch(() => null), now = performance.now();
   d.lookAt = now + Math.max(LOOK_AGAIN, TIMES * (now - since));
@@ -211,7 +216,7 @@ function onState(state) {
       app.shown = performance.now();
       readDimension(app.current).catch(() => {}); // the next state asks again
     } else app.later ??= setTimeout(() => { app.later = null; onState(app.state); }, LAND_AGAIN); // drawing the map for every region would slow the reading down
-  }
+  } else if (now && !now.ready) lookForPlaces(app.current); // the land came before this state
   $('locked').hidden = !state.locked;
   if (!allRead) { if (app.reading !== before) panel.showSummary(); }
   else if (app.checked !== round) {
