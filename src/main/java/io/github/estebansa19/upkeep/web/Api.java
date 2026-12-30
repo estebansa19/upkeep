@@ -109,14 +109,14 @@ final class Api {
     // ------------------------------------------------------------------ worlds
 
     /** Looks for the worlds before the page asks. */
-    void prepareWorlds() { worlds = CompletableFuture.supplyAsync(this::findWorlds, Thread::startVirtualThread); }
+    void prepareWorlds() { worlds = CompletableFuture.supplyAsync(this::findWorlds, work -> Thread.ofPlatform().daemon().start(work)); }
 
     /** Whoever sees the list needs a moment to choose. Meanwhile the likeliest world is read: the one that was played last. */
     private List<Map<String, Object>> worlds() {
         CompletableFuture<List<Map<String, Object>>> before = worlds; // used once
         worlds = null;
         List<Map<String, Object>> found = before == null ? findWorlds() : before.join();
-        found.stream().filter(w -> !w.containsKey("error")).findFirst().ifPresent(w -> Thread.startVirtualThread(() -> prepare((Path) w.get("path"))));
+        found.stream().filter(w -> !w.containsKey("error")).findFirst().ifPresent(w -> Thread.ofPlatform().daemon().start(() -> prepare((Path) w.get("path"))));
         return found;
     }
 

@@ -48,7 +48,7 @@ final class OpenWorld implements Closeable {
         scan = new WorldScan(world, own.resolve("cache"), colors, changed);
         plan = new Plan(own.resolve("selections"), scan);
         scan.start();
-        Thread.startVirtualThread(this::prepare);
+        Thread.ofPlatform().daemon().name("prepare").start(this::prepare);
     }
 
     /** Works out what the page is going to ask for as soon as the world is read. */
