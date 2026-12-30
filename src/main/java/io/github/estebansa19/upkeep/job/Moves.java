@@ -10,7 +10,7 @@ import java.nio.file.Path;
 
 /** Renames that survive Windows, where they fail while an antivirus, indexer or backup has the file open for a moment. */
 public final class Moves {
-    private static final int TRIES = 40, PAUSE = 50;
+    private static final int TRIES = 100, PAUSE = 50;
 
     private Moves() {}
 

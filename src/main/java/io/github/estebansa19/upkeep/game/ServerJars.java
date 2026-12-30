@@ -61,7 +61,7 @@ public final class ServerJars {
     /** Everything needed to run the server for {@code version}, or an exception saying what is missing. */
     public Ready ready(String version) throws IOException {
         Status status = status(version);
-        if (!status.downloaded()) throw new IOException("Sharp borders need the Minecraft " + version + " server, which isn't downloaded yet");
+        if (!status.downloaded()) throw new IOException("Exact borders need the Minecraft " + version + " server, which isn't downloaded yet");
         if (!status.eulaAccepted()) throw new IOException("Accept the Minecraft EULA first");
         if (!status.hasJava()) throw new IOException(javaMissing(status));
         return new Ready(version, describe(version).dataVersion(), dir(version), findJava(status.javaNeeded()).exe());

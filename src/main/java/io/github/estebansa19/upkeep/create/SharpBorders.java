@@ -73,7 +73,7 @@ final class SharpBorders {
             for (String kind : Dimension.KINDS)
                 for (Path file : RegionFile.list(d.folder(kind))) tasks.add(new Task(d, kind, file, keep.get(key), found));
         }
-        job.startPhase("Making the borders sharp", tasks.size());
+        job.startPhase("Making the borders exact", tasks.size());
         Parallel.forEach(tasks, t -> {
             boolean terrain = t.kind().equals("region"), changed = false;
             List<RegionWriter.Entry> entries = new ArrayList<>();

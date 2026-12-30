@@ -8,7 +8,7 @@ const dialog = $('createDialog');
 export class CreateDialog {
   #app;
   #actions;
-  #server = null; // what the sharp borders still need
+  #server = null; // what exact borders still need
   #writing = null; // id of the creation shown
 
   /** actions: changeVersion(version), keepIssues(issues), saved() */

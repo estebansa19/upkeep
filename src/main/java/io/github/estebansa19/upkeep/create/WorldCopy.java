@@ -285,8 +285,8 @@ public final class WorldCopy {
         List<String> notes = new ArrayList<>();
         int damaged = skippedAsDamaged.values().stream().mapToInt(ChunkSet::size).sum();
         if (damaged > 0) notes.add(damaged + (damaged == 1 ? " kept chunk was" : " kept chunks were") + " damaged beyond reading. Minecraft generates that land again.");
-        if (options.server() != null) notes.add("Kept chunks were re-saved by Minecraft " + options.server().version() + " so the borders stay sharp.");
-        else if (marksRemoved.get() > 0) notes.add("Borders are sharp: old-chunk marks were removed from " + marksRemoved.get() + " kept chunks.");
+        if (options.server() != null) notes.add("Kept chunks were re-saved by Minecraft " + options.server().version() + " so the borders stay exact.");
+        else if (marksRemoved.get() > 0) notes.add("Borders are exact: old-chunk marks were removed from " + marksRemoved.get() + " kept chunks.");
         if (cachesDropped.get() > 0) notes.add(megabytes(cachesDropped.get()) + " of Distant Horizons or Voxy cache was left out: it still showed the old land. The mod builds it again.");
         return notes;
     }
@@ -294,14 +294,10 @@ public final class WorldCopy {
     private void moveInPlace() throws IOException {
         Files.delete(work.resolve(World.UNFINISHED));
         Files.deleteIfExists(target); // an empty folder somebody picked
-        for (int attempt = 1; ; attempt++) {
-            try {
-                Moves.move(work, target);
-                return;
-            } catch (IOException e) { // a virus scanner may still hold a file it just checked
-                if (attempt == 20) throw new IOException("The new world is ready, but it could not be renamed. It is in " + work, e);
-                try { Thread.sleep(250); } catch (InterruptedException i) { Thread.currentThread().interrupt(); throw new IOException("interrupted", i); }
-            }
+        try {
+            Moves.move(work, target);
+        } catch (IOException e) {
+            throw new IOException("The new world is ready, but it could not be renamed. It is in " + work, e);
         }
     }
 
