@@ -169,9 +169,12 @@ export class WorldMap {
     let fading = false;
     this.#context.imageSmoothingEnabled = this.scale * devicePixelRatio < 1;
     if (wanted === SMALLEST) {
+      this.#land.begin();
       for (const block of this.#blocks(regions)) if (this.#land.drawBlock(this.#context, block, now, look)) fading = true;
       return fading;
     }
+    this.#land.begin();
+    if (!regions.every((r) => this.#land.has(r.key))) for (const block of this.#blocks(regions)) this.#land.drawBlock(this.#context, block, now, look); // until they are painted
     for (const r of regions) {
       const image = [wanted, 0, 1].map((level) => this.#tiles.image(name(level, r))).find(Boolean); // a wrong size is better than a blurred one
       const tile = image || this.#dimension.land.get(r.key).picture;

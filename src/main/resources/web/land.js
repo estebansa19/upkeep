@@ -3,6 +3,7 @@ import { calm } from './camera.js';
 import { outline } from './chunks.js';
 
 const FADE = 240; // milliseconds
+const PAINTING = 8; // milliseconds in one frame, so the map keeps moving; what is left comes in the next one
 const FADED = { dark: 0.5, light: 0.22 }; // how much of the background gray land takes on
 const KEPT_REGIONS = 400, TIME_ALPHA = 0.85;
 
@@ -52,6 +53,13 @@ const blockOf = (rx, rz) => `block ${Math.floor(rx / BLOCK)},${Math.floor(rz / B
 export class Land {
   #images = new Map(); // key of a region or block -> { image, tile, before, since, stale, fade }
   #outlines = new Map(); // key -> Path2D, measured in chunks
+  #paintUntil = 0;
+
+  /** Before the regions of a frame are drawn. */
+  begin() { this.#paintUntil = performance.now() + PAINTING; }
+
+  /** Whether there is an image of a region, maybe an old one. */
+  has(key) { return this.#images.has(key); }
 
   /** Forgets how regions look (all of them without keys). With `fade` the change is shown as a short fade. */
   changed(keys, fade) {
@@ -71,7 +79,7 @@ export class Land {
 
   /**
    * Draws a region { key, left, top, width, height } from its image. look: { dimension, showTime, background, light }.
-   * Returns whether it is still fading.
+   * Returns whether there is more to draw in the next frame: it is still fading, or there was no time to paint it.
    */
   draw(context, r, tile, now, look) { return this.#draw(context, r.key, r, tile, now, (from) => paint(look.dimension.land.get(r.key), from, look)); }
 
@@ -82,10 +90,14 @@ export class Land {
   }
 
   #draw(context, key, { left, top, width, height }, tile, now, paint) {
-    let known = this.#images.get(key);
+    let known = this.#images.get(key), late = false;
+    if (performance.now() > this.#paintUntil && (!known || known.stale || known.tile !== tile)) {
+      if (!known) return true;
+      late = true;
+    }
     if (!known) this.#images.set(key, known = { image: null, tile: null, before: null, since: -FADE, stale: true, fade: false });
     if (tile.width < known.tile?.width) tile = known.tile; // while a new image loads, the old one stays
-    if (known.stale || known.tile !== tile) {
+    if (!late && (known.stale || known.tile !== tile)) {
       const image = paint(tile);
       if (known.image && known.fade) Object.assign(known, { before: known.image, since: now });
       Object.assign(known, { image, tile, stale: false, fade: false });
@@ -96,7 +108,7 @@ export class Land {
     context.drawImage(known.image, left, top, width, height);
     context.globalAlpha = 1;
     if (t === 1) known.before = null;
-    return t < 1;
+    return t < 1 || late;
   }
 
   /** The line around what stays, as far as it runs through a region. */
