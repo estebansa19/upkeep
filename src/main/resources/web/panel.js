@@ -1,6 +1,6 @@
 // The side panel: dimensions, places to keep, and what the new world will be like.
 import { $, element, icon, PLACE_ICONS } from './dom.js';
-import { contents, count, number, position, size, title } from './format.js';
+import { count, describe, number, position, size, title } from './format.js';
 import { drawThumbnail } from './tiles.js';
 
 const FIRST_PLACES = 60;
@@ -66,7 +66,7 @@ export class Panel {
   }
 
   #row(place) {
-    const name = title(place), what = contents(place.contents).slice(0, 2).join(' · ') || count(place.core.size, 'chunk');
+    const name = title(place), what = describe(place).slice(0, 2).join(' · ');
     const toggle = element('input', { type: 'checkbox', role: 'switch', 'aria-label': `Keep ${name} at ${position(place.x, place.z)}`, onchange: () => this.#actions.togglePlace(place, toggle.checked) });
     const row = element('div', { class: 'place', onpointerenter: () => this.#actions.hoverPlace(place), onpointerleave: () => this.#actions.hoverPlace(null) },
       element('button', { class: 'show', title: 'Show on the map', onclick: () => this.#actions.showPlace(place) },
@@ -129,9 +129,9 @@ export class Panel {
 
   #issue(issue) {
     const place = issue.place, name = place && `${title(place)} at ${position(place.x, place.z)}`;
-    const facts = place && contents(place.contents).join(', '), what = !place ? issue.text : issue.level === 'DANGER' ? facts : `${facts}. ${issue.text}`;
+    const facts = place && describe(place).join(', '), what = !place ? issue.text : issue.level === 'DANGER' ? facts : `${facts}. ${issue.text}`;
     return element('div', { class: `issue ${issue.level.toLowerCase()}` },
-      element('p', {}, name && element('b', {}, name + ': '), what || 'Something of yours'),
+      element('p', {}, name && element('b', {}, name + ': '), what),
       element('div', {}, element('button', { class: 'link', onclick: () => this.#actions.showIssue(issue) }, 'Show'),
         issue.fix && element('button', { class: 'link', onclick: () => this.#actions.keepIssue(issue) }, 'Keep it')));
   }

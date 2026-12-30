@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ago, contents, count, duration, parsePosition, size, structure } from '../../main/resources/web/format.js';
+import { ago, contents, count, describe, duration, parsePosition, size, structure } from '../../main/resources/web/format.js';
 
 test('sizes, counts and times', () => {
   assert.equal(size(512), '512 KB');
@@ -30,5 +30,7 @@ test('what is in a place, without the zeros', () => {
   const nothing = { blocks: 0, workstations: 0, filledContainers: 0, ownedMobs: 0, traders: 0, portals: 0, hours: 0 };
   assert.deepEqual(contents(nothing), []);
   assert.deepEqual(contents({ ...nothing, blocks: 1200, filledContainers: 3, workstations: 9, ownedMobs: 1 }), ['1,200 blocks', '3 chests', '1 pet']);
+  assert.deepEqual(describe({ kind: 'SPAWN', contents: nothing }), ['new players start here']);
+  assert.deepEqual(describe({ kind: 'SPAWN', contents: { ...nothing, blocks: 2 } }), ['2 blocks']);
   assert.equal(structure('minecraft:village_plains'), 'village plains');
 });

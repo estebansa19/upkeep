@@ -87,6 +87,6 @@ final class CheckTest {
         w.chunk(3, 0).partOf("minecraft:mineshaft", 2, 0);
         List<String> notes = at(run(w, ChunkSet.of(1, 0, 3, 0)), Level.INFO).stream().map(Issue::text).toList();
         same(2, notes.size(), "a mineshaft is not worth a note: " + notes);
-        check(notes.stream().anyMatch(n -> n.startsWith("A village is partly")) && notes.stream().anyMatch(n -> n.startsWith("Water or lava at the edge of 1 kept chunk")), "notes: " + notes);
+        check(notes.stream().anyMatch(n -> n.startsWith("1 structure (village) is partly")) && notes.stream().anyMatch(n -> n.startsWith("Water or lava at the edge of 1 kept chunk")), "notes: " + notes);
     }
 }

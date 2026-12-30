@@ -8,5 +8,7 @@ public record Place(Kind kind, int x, int z, ChunkSet core, ChunkSet area, Conte
     /** What the place is mainly about; the first one that fits, in this order. */
     public enum Kind { HOME, SPAWN, STORAGE, VILLAGERS, FARM, END_ISLAND, BUILD, PORTAL, ANIMALS, PLAYER, HANGOUT }
 
-    public record Contents(int blocks, int workstations, int filledContainers, int ownedMobs, int traders, int portals, int hours) {}
+    public record Contents(int blocks, int workstations, int filledContainers, int ownedMobs, int traders, int portals, int hours) {
+        boolean nothing() { return blocks + workstations + filledContainers + ownedMobs + traders + portals == 0; }
+    }
 }

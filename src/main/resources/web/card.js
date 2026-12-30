@@ -1,12 +1,12 @@
 // The card that opens where you click on the map: what is there, and a button to keep or regenerate it.
 import { $, element, icon, PLACE_ICONS } from './dom.js';
-import { contents, count, duration, position, structure, title } from './format.js';
+import { contents, count, describe, duration, position, structure, title } from './format.js';
 
 export function hideCard() { $('card').hidden = true; }
 
 /** state: "kept", "partly" or "lost"; null when the dimension is copied as it is. */
 export function showPlaceCard(place, state, pixel, change) {
-  const facts = [...contents(place.contents), count(place.area.size, 'chunk')];
+  const facts = [...describe(place), count(place.area.size, 'chunk')];
   show(pixel, element('h3', {}, icon(PLACE_ICONS[place.kind]), title(place)), position(place.x, place.z), facts, state, change);
 }
 

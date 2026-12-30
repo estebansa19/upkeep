@@ -119,8 +119,8 @@ public final class Check {
                 if (!isMinor(ref.structure()) && facts.existing.contains(ref.startX(), ref.startZ()) && !kept.contains(ref.startX(), ref.startZ()))
                     cut.computeIfAbsent(name(ref.structure()), k -> new ChunkSet()).add(ref.startX(), ref.startZ());
         });
-        cut.forEach((name, starts) -> issues.add(at(Level.INFO, facts.dimension.key(), starts, (starts.size() == 1 ? "A " + name + " is" : starts.size() + " " + name
-            + " structures are") + " partly in land you keep. The rest is generated again and may not line up exactly", null)));
+        cut.forEach((name, starts) -> issues.add(at(Level.INFO, facts.dimension.key(), starts, count(starts.size(), "structure", "structures") + " (" + name + ")"
+            + (starts.size() == 1 ? " is" : " are") + " partly in land you keep. The rest is generated again and may not line up exactly", null)));
     }
 
     private static void findFluids(DimensionFacts facts, ChunkSet kept, List<Issue> issues) {

@@ -42,6 +42,14 @@ export function contents(c) {
   return parts.filter(Boolean);
 }
 
+const WITHOUT_CONTENTS = { PORTAL: 'leads to another dimension', SPAWN: 'new players start here', PLAYER: 'a player is or sleeps here', END_ISLAND: 'exit portal and dragon fight' };
+
+/** The same for a place, which may be one for another reason than its contents. */
+export function describe(place) {
+  const parts = contents(place.kind === 'PORTAL' ? { ...place.contents, portals: 0 } : place.contents);
+  return parts.length ? parts : [WITHOUT_CONTENTS[place.kind] ?? 'something somebody placed'];
+}
+
 /** "minecraft:village_plains" as "village plains" */
 export const structure = (id) => id.replace(/^.*:/, '').replaceAll('_', ' ');
 

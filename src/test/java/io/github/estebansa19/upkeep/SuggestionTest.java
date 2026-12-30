@@ -36,6 +36,15 @@ final class SuggestionTest {
         same(List.of(Place.Kind.STORAGE, Place.Kind.VILLAGERS, Place.Kind.ANIMALS), Suggestion.of(facts(w), 1).places().stream().map(Place::kind).toList(), "kinds");
     }
 
+    static void aBareWorldSpawnIsTheLastPlace() throws Exception {
+        TestWorld w = new TestWorld().land(0, 0, 30, 30).level("SpawnX", 8).level("SpawnZ", 8);
+        w.chunk(20, 20).filledChest(61);
+        try (WorldScan scan = w.scan()) {
+            List<Place.Kind> kinds = Suggestion.of(scan.facts(scan.world.dimension("overworld")), 1).places().stream().map(Place::kind).toList();
+            check(kinds.size() == 2 && kinds.get(1) == Place.Kind.SPAWN, "what somebody built comes first: " + kinds);
+        }
+    }
+
     static void courtyardsAreKeptWithTheBaseAroundThem() throws Exception {
         TestWorld w = new TestWorld().land(0, 0, 20, 20);
         for (int i = 4; i <= 12; i++) for (int[] c : new int[][] { { i, 4 }, { i, 12 }, { 4, i }, { 12, i } }) w.chunk(c[0], c[1]).blocks(50, "minecraft:stone_bricks", 61);

@@ -29,11 +29,11 @@ public record Suggestion(List<Place> places, ChunkSet keep) {
         return new Suggestion(places, keep);
     }
 
-    /** Groups chunks into places, the most important first. */
+    /** Groups chunks into places, the most important first and those with nothing in them (a bare world spawn) last. */
     public static List<Place> places(DimensionFacts facts, ChunkSet chunks, int margin) {
         List<Place> places = new ArrayList<>();
         for (ChunkSet core : clusters(chunks)) places.add(describe(facts, core, withHolesFilled(core.grown(margin)).retainAll(facts.existing)));
-        places.sort(Comparator.comparing(Place::kind).thenComparing(p -> -p.core().size()));
+        places.sort(Comparator.comparing((Place p) -> p.contents().nothing()).thenComparing(Place::kind).thenComparing(p -> -p.core().size()));
         return places;
     }
 
