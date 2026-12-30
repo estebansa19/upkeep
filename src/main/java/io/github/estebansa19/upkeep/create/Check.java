@@ -58,7 +58,7 @@ public final class Check {
             dimensions.add(plan(facts, kept, target));
             if (kept == null) continue;
             findLostWork(facts, kept, issues);
-            ChunkSet border = facts.existing.copy().removeAll(kept).grown(1).retainAll(kept);
+            ChunkSet around = kept.grown(1).retainAll(facts.existing).removeAll(kept), border = around.grown(1).retainAll(kept);
             findExposedWork(facts, border, issues);
             findUnreadable(facts, kept, issues);
             findCutStructures(facts, kept, issues);
@@ -80,7 +80,7 @@ public final class Check {
                 if (target.marker() != null && r.dataVersion[i] < target.marker()) old[0]++;
             }
         });
-        return new DimensionPlan(d.key(), d.label(), kept != null, facts.existing.size(), stays.size(), facts.kilobytes(facts.existing),
+        return new DimensionPlan(d.key(), d.label(), kept != null, facts.existing.size(), stays.size(), facts.kilobytes(),
             facts.kilobytes(stays), marked[0], target.marker() == null ? -1 : old[0]);
     }
 
@@ -103,10 +103,8 @@ public final class Check {
     private static void findUnreadable(DimensionFacts facts, ChunkSet kept, List<Issue> issues) {
         String key = facts.dimension.key();
         ChunkSet damaged = new ChunkSet(), ancient = new ChunkSet();
-        facts.forEachChunk((r, i) -> {
-            if (r.state[i] == RegionData.DAMAGED) damaged.add(r.cx(i), r.cz(i));
-            else if (r.dataVersion[i] < NAMED_BLOCKS && !kept.contains(r.cx(i), r.cz(i))) ancient.add(r.cx(i), r.cz(i));
-        });
+        for (long k : facts.damaged()) damaged.add(ChunkSet.keyX(k), ChunkSet.keyZ(k));
+        for (long k : facts.savedBefore(NAMED_BLOCKS)) if (!kept.contains(ChunkSet.keyX(k), ChunkSet.keyZ(k))) ancient.add(ChunkSet.keyX(k), ChunkSet.keyZ(k));
         if (!damaged.isEmpty())
             issues.add(at(Level.INFO, key, damaged, count(damaged.size(), "chunk is", "chunks are") + " damaged. Minecraft can't read them either, so it generates them again", null));
         if (!ancient.isEmpty())

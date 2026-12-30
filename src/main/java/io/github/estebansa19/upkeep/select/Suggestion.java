@@ -43,7 +43,7 @@ public record Suggestion(List<Place> places, ChunkSet keep) {
      */
     public static List<Place> hangouts(DimensionFacts facts, ChunkSet keep) {
         ChunkSet nearKept = keep.grown(TIME_REACH), spots = new ChunkSet();
-        facts.forEachChunk((r, i) -> { if (r.seconds[i] >= 3600 && !nearKept.contains(r.cx(i), r.cz(i))) spots.add(r.cx(i), r.cz(i)); });
+        for (long k : facts.visited(3600)) if (!nearKept.contains(ChunkSet.keyX(k), ChunkSet.keyZ(k))) spots.add(ChunkSet.keyX(k), ChunkSet.keyZ(k));
         List<Place> out = new ArrayList<>();
         for (ChunkSet spot : clusters(spots)) {
             int[] longest = { 0 };
