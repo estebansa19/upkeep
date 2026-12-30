@@ -1,6 +1,6 @@
 // The map: draws a dimension, and turns the mouse into moves, clicks and paint.
 import { Camera } from './camera.js';
-import { Land, outlineOf } from './land.js';
+import { BLOCK, Land, outlineOf } from './land.js';
 import { drawSigns } from './signs.js';
 import { levelFor, SMALLEST, tileName } from './tiles.js';
 
@@ -155,8 +155,8 @@ export class WorldMap {
 
   #visibleRegions(w, h) {
     const side = REGION * this.scale, out = [];
-    for (const key of this.#dimension.plan.exists.regions.keys()) {
-      const [rx, rz] = key.split(',').map(Number), at = this.toPixel(rx * REGION, rz * REGION);
+    for (const { key, rx, rz } of this.#dimension.land.values()) {
+      const at = this.toPixel(rx * REGION, rz * REGION);
       if (at.x + side >= 0 && at.y + side >= 0 && at.x <= w && at.y <= h) out.push({ key, rx, rz, px: at.x, py: at.y, ...onWholePixels(at.x, at.y, side) });
     }
     const fromMiddle = (r) => (r.px + side / 2 - w / 2) ** 2 + (r.py + side / 2 - h / 2) ** 2;
@@ -168,14 +168,29 @@ export class WorldMap {
     const look = { dimension: this.#dimension, showTime: this.showTime, background: this.#colors.background, light: light.matches };
     let fading = false;
     this.#context.imageSmoothingEnabled = this.scale * devicePixelRatio < 1;
+    if (wanted === SMALLEST) {
+      for (const block of this.#blocks(regions)) if (this.#land.drawBlock(this.#context, block, now, look)) fading = true;
+      return fading;
+    }
     for (const r of regions) {
-      const image = wanted !== SMALLEST && [wanted, 0, 1].map((level) => this.#tiles.image(name(level, r))).find(Boolean); // a wrong size is better than a blurred one
+      const image = [wanted, 0, 1].map((level) => this.#tiles.image(name(level, r))).find(Boolean); // a wrong size is better than a blurred one
       const tile = image || this.#dimension.land.get(r.key).picture;
       if (this.#land.draw(this.#context, r, tile, now, look)) fading = true;
     }
-    this.#tiles.show(wanted === SMALLEST ? [] : regions.map((r) => name(wanted, r)));
+    this.#tiles.show(regions.map((r) => name(wanted, r)));
     this.#land.tidy(regions);
     return fading;
+  }
+
+  #blocks(regions) {
+    const side = REGION * BLOCK * this.scale, blocks = new Map();
+    for (const { rx, rz } of regions) {
+      const bx = Math.floor(rx / BLOCK), bz = Math.floor(rz / BLOCK), key = `${bx},${bz}`;
+      if (blocks.has(key)) continue;
+      const { x, y } = this.toPixel(bx * BLOCK * REGION, bz * BLOCK * REGION);
+      blocks.set(key, { bx, bz, ...onWholePixels(x, y, side) });
+    }
+    return blocks.values();
   }
 
   /** Lines with a dark edge, so they stand out from sand and snow as well as from forest. */

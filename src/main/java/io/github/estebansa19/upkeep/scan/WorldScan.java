@@ -39,6 +39,8 @@ public final class WorldScan implements Closeable {
     private final class Pass {
         final Dimension dimension;
         final int round = rounds.incrementAndGet();
+        final CompletableFuture<List<Region>> regions = new CompletableFuture<>(); // all there are
+        final CompletableFuture<Void> begun = new CompletableFuture<>(); // what is known from last time is there
         final CompletableFuture<DimensionFacts> facts = new CompletableFuture<>();
         final StructureIndex structures;
         final Blocks blocks;
@@ -55,11 +57,12 @@ public final class WorldScan implements Closeable {
         /** Takes what is known already and starts reading the rest: where players are first, because that is where builds are. */
         void run() {
             try {
-                List<Region> regions = dimension.regions(), unknown = new ArrayList<>();
+                List<Region> all = dimension.regions(), unknown = new ArrayList<>();
+                regions.complete(all);
                 List<RegionData> known = new ArrayList<>();
                 Map<Long, RegionData> remembered = remembered(dimension);
                 synchronized (remembered) {
-                    for (Region r : regions) {
+                    for (Region r : all) {
                         RegionData data = remembered.get(ChunkSet.key(r.rx(), r.rz()));
                         if (data != null && data.stamp == r.version()) known.add(data);
                         else unknown.add(r);
@@ -68,16 +71,23 @@ public final class WorldScan implements Closeable {
                 List<Landmark> landmarks = landmarks();
                 synchronized (this) {
                     this.landmarks = landmarks;
-                    total = regions.size();
+                    total = all.size();
                     finished.addAll(known);
                 }
+                begun.complete(null);
                 changed.ring();
                 if (unknown.isEmpty()) { complete(); return; }
                 unknown.sort(Comparator.comparingLong((Region r) -> distance(r, landmarks)).thenComparingLong(r -> (long) r.rx() * r.rx() + (long) r.rz() * r.rz()));
                 for (Region r : unknown) read(r).whenComplete((data, e) -> finish(data == null ? unreadable(r) : data));
             } catch (IOException | RuntimeException e) {
-                facts.completeExceptionally(e);
+                fail(e);
             }
+        }
+
+        void fail(Exception e) {
+            regions.completeExceptionally(e);
+            begun.complete(null);
+            facts.completeExceptionally(e);
         }
 
         private long distance(Region r, List<Landmark> landmarks) {
@@ -211,7 +221,7 @@ public final class WorldScan implements Closeable {
         if (running != null) return running;
         Pass fresh = new Pass(d);
         passes.put(d.key(), fresh);
-        if (closed) fresh.facts.completeExceptionally(new IOException("the world was closed"));
+        if (closed) fresh.fail(new IOException("the world was closed"));
         else pool.execute(fresh::run);
         return fresh;
     }
@@ -225,16 +235,28 @@ public final class WorldScan implements Closeable {
 
     public Progress progress(Dimension d) { return pass(d).progress(); }
 
-    /** The regions read so far, in the order they finished, skipping the first {@code from}. */
-    public List<RegionData> finishedSince(Dimension d, int from) { return pass(d).finishedSince(from); }
+    /** The regions read so far, in the order they finished, skipping the first {@code from}. The round tells what they are part of. */
+    public record Finished(int round, List<RegionData> regions) {}
+
+    /** Waits until everything that is known from last time is there. */
+    public Finished finishedSince(Dimension d, int from) {
+        Pass pass = pass(d);
+        pass.begun.join();
+        return new Finished(pass.round, pass.finishedSince(from));
+    }
 
     /** What the regions read so far say about a dimension; more of them can still change it. */
     public DimensionFacts factsSoFar(Dimension d) { return pass(d).factsSoFar(); }
 
     /** Everything about a dimension. Waits until all of it has been read. */
-    public DimensionFacts facts(Dimension d) throws IOException {
+    public DimensionFacts facts(Dimension d) throws IOException { return waitFor(d, pass(d).facts); }
+
+    /** All regions there are, read or not. */
+    public List<Region> regions(Dimension d) throws IOException { return waitFor(d, pass(d).regions); }
+
+    private static <T> T waitFor(Dimension d, CompletableFuture<T> answer) throws IOException {
         try {
-            return pass(d).facts.join();
+            return answer.join();
         } catch (CompletionException e) {
             throw new IOException("Could not read " + d.label() + ": " + e.getCause().getMessage(), e);
         }
@@ -264,7 +286,7 @@ public final class WorldScan implements Closeable {
             cache.writePicture(r.rx(), r.rz(), level, Png.encode(new Png.Image(size, size, argb)));
         }
         while (size > 32) { argb = halved(argb, size); size /= 2; }
-        System.arraycopy(argb, 0, data.colors, 0, 1024);
+        for (int i = 0; i < 1024; i++) data.colors[i] = argb[i] << 8 | argb[i] >>> 24;
         cache.add(data);
         Map<Long, RegionData> remembered = remembered(d);
         synchronized (remembered) { remembered.put(ChunkSet.key(r.rx(), r.rz()), data); }
@@ -306,6 +328,6 @@ public final class WorldScan implements Closeable {
     public synchronized void close() {
         closed = true;
         pool.shutdownNow();
-        for (Pass pass : passes.values()) pass.facts.completeExceptionally(new IOException("the world was closed"));
+        for (Pass pass : passes.values()) pass.fail(new IOException("the world was closed"));
     }
 }

@@ -93,7 +93,7 @@ public final class Plan {
     /** What to keep in every dimension that is going to be regenerated. */
     public Map<String, ChunkSet> keep() throws IOException {
         Map<String, ChunkSet> out = new LinkedHashMap<>();
-        for (Dimension d : scan.world.dimensions) if (regenerates(d) && !d.regions().isEmpty()) out.put(d.key(), view(d).keep());
+        for (Dimension d : scan.world.dimensions) if (regenerates(d) && !scan.regions(d).isEmpty()) out.put(d.key(), view(d).keep());
         return out;
     }
 

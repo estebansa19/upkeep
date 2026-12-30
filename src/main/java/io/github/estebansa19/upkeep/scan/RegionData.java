@@ -14,7 +14,7 @@ import java.util.TreeMap;
 
 /** What one region (32x32 chunks) holds, per chunk index 0..1023. Remembered on disk by {@link ScanCache}. */
 public final class RegionData {
-    static final int FORMAT = 8; // bump whenever scan results change, so caches are rebuilt
+    static final int FORMAT = 9; // bump whenever scan results change, so caches are rebuilt
 
     public static final byte NONE = 0, UNFINISHED = 1, FULL = 2, DAMAGED = 3;
 
@@ -28,43 +28,70 @@ public final class RegionData {
     record UnknownBlock(int index, String id, int count) {}
 
     public final int rx, rz;
-    public final byte[] state = new byte[1024];
-    public final byte[] blending = new byte[1024];       // 1: carries the game's old-chunk mark
-    public final byte[] fluidEdges = new byte[1024];     // water or lava at the 1 north, 2 south, 4 west, 8 east edge
-    public final int[] dataVersion = new int[1024];
-    public final int[] seconds = new int[1024];          // time players spent near it
-    public final int[] kilobytes = new int[1024];        // on disk: region, entities and poi
-    public final int[] placedBlocks = new int[1024];
-    public final int[] workstations = new int[1024];     // containers, beacons, written signs…: block entities players place
-    public final int[] filledContainers = new int[1024]; // the ones among them with items inside
-    public final int[] ownedMobs = new int[1024];
-    public final int[] traders = new int[1024];
-    public final int[] placedObjects = new int[1024];    // item frames, armor stands, boats, minecarts
-    public final int[] portalBlocks = new int[1024];
-    public final int[] colors = new int[1024];           // the map with one pixel (0xAARRGGBB) per chunk
+    public final byte[] state;
+    public final byte[] blending;       // 1: carries the game's old-chunk mark
+    public final byte[] fluidEdges;     // water or lava at the 1 north, 2 south, 4 west, 8 east edge
+    public final int[] dataVersion;
+    public final int[] seconds;         // time players spent near it
+    public final int[] kilobytes;       // on disk: region, entities and poi
+    public final int[] placedBlocks;
+    public final int[] workstations;    // containers, beacons, written signs…: block entities players place
+    public final int[] filledContainers; // the ones among them with items inside
+    public final int[] ownedMobs;
+    public final int[] traders;
+    public final int[] placedObjects;   // item frames, armor stands, boats, minecarts
+    public final int[] portalBlocks;
+    public final int[] colors;          // the map with one pixel (0xRRGGBBAA, as the page wants it) per chunk
+    private final byte[][] byteColumns;
+    private final int[][] intColumns;
     public final Map<Integer, List<StructureRef>> structures = new TreeMap<>();
     public final List<int[]> gatewayExits = new ArrayList<>(); // where used End gateways lead, {x, y, z}
     final List<UnknownBlock> unknownBlocks = new ArrayList<>();
     public long stamp;                                   // sizes and dates of the files this was read from
 
-    public RegionData(int rx, int rz) { this.rx = rx; this.rz = rz; }
+    private static final int BYTE_COLUMNS = 3, INT_COLUMNS = 11;
+    /** Stands for every column that is empty in a region from the cache: most are. Nobody writes to those regions. */
+    private static final int[] NOTHING = new int[1024];
+
+    public RegionData(int rx, int rz) { this(rx, rz, new byte[BYTE_COLUMNS][1024], new int[INT_COLUMNS][1024]); }
+
+    private RegionData(int rx, int rz, byte[][] bytes, int[][] ints) {
+        this.rx = rx;
+        this.rz = rz;
+        byteColumns = bytes;
+        intColumns = ints;
+        state = bytes[0];
+        blending = bytes[1];
+        fluidEdges = bytes[2];
+        dataVersion = ints[0];
+        seconds = ints[1];
+        kilobytes = ints[2];
+        placedBlocks = ints[3];
+        workstations = ints[4];
+        filledContainers = ints[5];
+        ownedMobs = ints[6];
+        traders = ints[7];
+        placedObjects = ints[8];
+        portalBlocks = ints[9];
+        colors = ints[10];
+    }
+
+    /** Whether nobody placed anything here that Upkeep knows. */
+    boolean untouched() {
+        for (int column = 3; column < 10; column++) if (intColumns[column] != NOTHING) return false;
+        return true;
+    }
 
     public int cx(int index) { return rx * 32 + (index & 31); }
     public int cz(int index) { return rz * 32 + (index >> 5); }
-
-    private List<byte[]> byteColumns() { return List.of(state, blending, fluidEdges); }
-
-    private List<int[]> intColumns() {
-        return List.of(dataVersion, seconds, kilobytes, placedBlocks, workstations, filledContainers, ownedMobs, traders, placedObjects, portalBlocks, colors);
-    }
 
     /** Most columns are the same number 1024 times, so those are stored as one. */
     void write(DataOutputStream out) throws IOException {
         out.writeInt(rx);
         out.writeInt(rz);
         out.writeLong(stamp);
-        for (byte[] column : byteColumns()) out.write(column);
-        for (int[] column : intColumns()) {
+        for (byte[] column : byteColumns) out.write(column);
+        for (int[] column : intColumns) {
             boolean same = true;
             for (int v : column) same &= v == column[0];
             out.writeBoolean(same);
@@ -95,14 +122,21 @@ public final class RegionData {
     }
 
     static RegionData read(ByteBuffer in) {
-        RegionData d = new RegionData(in.getInt(), in.getInt());
-        d.stamp = in.getLong();
-        for (byte[] column : d.byteColumns()) in.get(column);
-        for (int[] column : d.intColumns()) {
-            if (in.get() != 0) { Arrays.fill(column, in.getInt()); continue; }
-            in.asIntBuffer().get(column);
-            in.position(in.position() + 4 * column.length);
+        int rx = in.getInt(), rz = in.getInt();
+        long stamp = in.getLong();
+        byte[][] bytes = new byte[BYTE_COLUMNS][1024];
+        int[][] ints = new int[INT_COLUMNS][];
+        for (byte[] column : bytes) in.get(column);
+        for (int c = 0; c < INT_COLUMNS; c++) {
+            boolean same = in.get() != 0;
+            int value = same ? in.getInt() : 0;
+            ints[c] = same && value == 0 ? NOTHING : new int[1024];
+            if (same) { if (value != 0) Arrays.fill(ints[c], value); continue; }
+            in.asIntBuffer().get(ints[c]);
+            in.position(in.position() + 4 * 1024);
         }
+        RegionData d = new RegionData(rx, rz, bytes, ints);
+        d.stamp = stamp;
         String[] names = new String[in.getInt()];
         for (int i = 0; i < names.length; i++) names[i] = text(in);
         for (int n = in.getInt(); n > 0; n--) {

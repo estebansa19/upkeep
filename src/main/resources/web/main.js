@@ -56,27 +56,32 @@ const saver = new Saver((dimension, keys) => app.dimensions.get(dimension).plan.
 // ---- worlds
 
 async function openWorld(path) {
-  await post('open', { path });
-  await loadWorld();
+  await saver.flush();
+  opening = true; // the program says that another world is open before it answers what is in it
+  try {
+    await loadWorld(await post('open', { path }));
+  } finally {
+    opening = false;
+  }
 }
 
-let loadingWorld = null;
+let loadingWorld = null, opening = false;
 
-function loadWorld() { return loadingWorld ??= readWorld().finally(() => { loadingWorld = null; }); }
+/** Without an answer from the program about the world that is open, it is asked. */
+function loadWorld(opened) { return loadingWorld ??= readWorld(opened).finally(() => { loadingWorld = null; }); }
 
-async function readWorld() {
+async function readWorld(opened) {
   await saver.flush();
-  const world = await get('world');
+  const world = opened ?? await get('world');
   if (!world.id) {
     app.world = null;
     showScreen('start');
     return showWorlds(openWorld);
   }
-  const versions = await get('versions');
   checks++; // an answer about the old world doesn't count any more
-  Object.assign(app, { world, versions, version: versions[0], report: null, checked: '', reading: 0 });
+  Object.assign(app, { world, versions: world.versions, version: world.versions[0], report: null, checked: '', reading: 0 });
   app.dimensions = new Map(world.dimensions.map(({ key, label, regions }) => [key, {
-    key, label, regions, land: new Map(), loaded: 0, round: 0, planned: false, ready: false, lookAt: 0,
+    key, label, regions, land: new Map(), loaded: 0, round: 0, planned: false, ready: false, since: 0, lookAt: 0,
     plan: new Plan((keys) => { map.changed(keys, { fade: true }); saver.add(key, keys); }),
   }]));
   document.title = `${world.name} – Upkeep`;
@@ -97,10 +102,10 @@ function fitRegions(regions) {
 }
 
 /** After the plan of the dimension on the map changed as a whole. */
-function showCurrent() {
+function showCurrent(fade = true) {
   if (!canEdit()) setMode('move');
   hideCard();
-  map.changed(null, { fade: true });
+  map.changed(null, { fade });
   panel.showDimension();
   showLegend();
 }
@@ -128,8 +133,12 @@ async function readDimension(d) {
   return d.busy;
 }
 
+/** The state may still be about the world before. */
+const scanOf = (d) => (app.state.world === app.world.id ? app.state.scan[d.key] : null);
+
 async function readNewRegions(d) {
   while (true) {
+    const early = scanOf(d)?.ready && !d.ready && scanOf(d).round !== d.round ? get('plan', { dimension: d.key }).catch(() => null) : null; // the land is on its way, and this is next
     const { round, regions } = readLand(await get('land', { dimension: d.key, from: d.loaded }));
     if (round !== d.round) { // the world changed on disk; what was known stays on the map until the new land is here
       const again = d.loaded > 0;
@@ -139,6 +148,8 @@ async function readNewRegions(d) {
     if (d.loaded === 0 && regions.length) {
       d.plan.exists.regions.clear();
       d.land.clear();
+      d.since = performance.now();
+      d.lookAt = d.since + 100; // when all of it is known from last time, the final answer is about to come
     }
     for (const r of regions) {
       d.plan.exists.regions.set(r.key, r.exists);
@@ -146,23 +157,27 @@ async function readNewRegions(d) {
     }
     d.loaded += regions.length;
     if (d === app.current) map.changed(regions.map((r) => r.key));
-    if (regions.length) continue;
-    const scan = app.state.world === app.world.id ? app.state.scan[d.key] : null; // the state may still be about the world before
-    if (d.ready || scan?.round !== round) return;
+    const scan = scanOf(d);
+    if (d.ready || scan?.round !== round || d.loaded < scan.done) {
+      if (regions.length || (!d.ready && scan?.ready && scan.round === round)) continue; // whoever waits for this needs all of it
+      return;
+    }
     if (!scan.ready) { lookForPlaces(d); return; }
-    if (d.loaded < scan.done) continue;
     if (d.plan.changing) return; // letting go of the mouse leads back here
     await saver.flush();
-    const plan = await get('plan', { dimension: d.key });
+    const plan = await early ?? await get('plan', { dimension: d.key });
     if (saver.waiting || d.plan.changing) continue; // it doesn't know the latest change
     d.plan.load(plan);
     d.planned = d.ready = true;
     if (d === app.current) {
-      showCurrent();
+      showCurrent(performance.now() - d.since > SHOWN);
       if (!map.moved) fitPlaces();
     }
+    return;
   }
 }
+
+const SHOWN = 1000; // milliseconds after which people know what the map looks like, so a change should be easy to see
 
 // Reading has to stay fast, so the pauses between two looks at it are at least this many milliseconds, or times as long as the look.
 const LAND_AGAIN = 200, LOOK_AGAIN = 400, TIMES = 12;
@@ -183,7 +198,7 @@ async function lookForPlaces(d) {
 function onState(state) {
   app.state = state;
   dialog.onState(state);
-  if (state.world !== (app.world?.id ?? 0)) { loadWorld(); return; }
+  if (state.world !== (app.world?.id ?? 0)) { if (!opening) loadWorld(); return; }
   if (!state.scan) return;
   const scans = Object.entries(state.scan), done = scans.reduce((n, [, s]) => n + s.done, 0), total = scans.reduce((n, [, s]) => n + s.total, 0);
   const allRead = scans.every(([, s]) => s.ready), round = scans.map(([, s]) => s.round).join();

@@ -228,7 +228,8 @@ final class ScanTest {
         w.chunk(2, 0).withoutStone();
         try (WorldScan scan = w.scan()) {
             int[] sizes = { 512, 128, 32 };
-            int[] smallest = scan.facts(scan.world.dimension("overworld")).regions.get(0).colors;
+            int[] smallest = scan.facts(scan.world.dimension("overworld")).regions.get(0).colors.clone();
+            for (int i = 0; i < 1024; i++) smallest[i] = smallest[i] >>> 8 | smallest[i] << 24;
             for (int level = 0; level < 3; level++) {
                 Png.Image tile = level == 2 ? new Png.Image(32, 32, smallest) : Png.decode(Files.readAllBytes(scan.tile(scan.world.dimension("overworld"), 0, 0, level)));
                 same(sizes[level], tile.width(), "size");

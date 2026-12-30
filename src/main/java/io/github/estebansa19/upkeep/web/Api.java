@@ -2,7 +2,6 @@ package io.github.estebansa19.upkeep.web;
 
 import io.github.estebansa19.upkeep.create.Check;
 import io.github.estebansa19.upkeep.create.WorldCopy;
-import io.github.estebansa19.upkeep.game.GameVersions;
 import io.github.estebansa19.upkeep.game.ServerJars;
 import io.github.estebansa19.upkeep.job.Signal;
 import io.github.estebansa19.upkeep.job.Task;
@@ -75,7 +74,6 @@ final class Api {
         routes.put("POST regenerate", this::regenerate);
         routes.put("POST import", this::importSelection);
         routes.put("GET export", this::exportSelection);
-        routes.put("GET versions", r -> versions());
         routes.put("GET check", r -> check(r.text("version")));
         routes.put("GET server", r -> servers.status(r.text("version")));
         routes.put("POST server", this::prepareServer);
@@ -176,10 +174,10 @@ final class Api {
         m.put("name", w.world.levelName);
         m.put("path", w.world.dir);
         m.put("parent", w.world.dir.getParent());
-        m.put("version", w.world.versionName);
+        m.put("versions", w.versions());
         m.put("newName", WorldCopy.freeName(w.world.dir.getParent(), w.world.levelName));
         List<Object> dimensions = new ArrayList<>();
-        for (Dimension d : w.world.dimensions) dimensions.add(Map.of("key", d.key(), "label", d.label(), "regions", d.regions().stream().map(x -> List.of(x.rx(), x.rz())).toList()));
+        for (Dimension d : w.world.dimensions) dimensions.add(Map.of("key", d.key(), "label", d.label(), "regions", w.scan.regions(d).stream().map(x -> List.of(x.rx(), x.rz())).toList()));
         m.put("dimensions", dimensions);
         return m;
     }
@@ -191,23 +189,24 @@ final class Api {
      * and for each one its x and z, a version, a bit per chunk that exists, the time spent there, and its map with one pixel per chunk.
      */
     private Object land(Request r) {
-        Dimension d = dimension(r);
-        WorldScan scan = world().scan;
-        int round = scan.progress(d).round();
-        List<RegionData> regions = scan.finishedSince(d, r.number("from"));
-        ByteBuffer out = ByteBuffer.allocate(8 + regions.size() * (12 + 128 + 1024 + 4096)).putInt(round).putInt(regions.size());
+        WorldScan.Finished finished = world().scan.finishedSince(dimension(r), r.number("from"));
+        List<RegionData> regions = finished.regions();
+        ByteBuffer out = ByteBuffer.allocate(8 + regions.size() * (12 + 128 + 1024 + 4096)).putInt(finished.round()).putInt(regions.size());
         for (RegionData region : regions) {
             byte[] exists = new byte[128], time = new byte[1024];
-            for (int i = 0; i < 1024; i++) {
-                if (region.state[i] == RegionData.NONE) continue;
+            for (int i = 0; i < 1024; i++) if (region.state[i] != RegionData.NONE) {
                 exists[i >> 3] |= (byte) (1 << (i & 7));
-                if (region.seconds[i] > 0) time[i] = (byte) Math.min(255, Math.round(16 * Math.log(1 + region.seconds[i] / 60.0) / Math.log(2))); // 16 steps per doubling
+                time[i] = i > 0 && region.seconds[i] == region.seconds[i - 1] ? time[i - 1] : timeStep(region.seconds[i]);
             }
             out.putInt(region.rx).putInt(region.rz).putInt(Long.hashCode(region.stamp)).put(exists).put(time);
-            for (int argb : region.colors) out.putInt(argb << 8 | argb >>> 24);
+            out.asIntBuffer().put(region.colors);
+            out.position(out.position() + 4096);
         }
         return new File("application/octet-stream", out.array());
     }
+
+    /** 16 steps per doubling of the minutes. */
+    private static byte timeStep(int seconds) { return seconds <= 0 ? 0 : (byte) Math.min(255, Math.round(16 * Math.log(1 + seconds / 60.0) / Math.log(2))); }
 
     private Object chunk(Request r) throws IOException {
         int cx = r.number("cx"), cz = r.number("cz");
@@ -286,21 +285,8 @@ final class Api {
 
     // ------------------------------------------------------------------ the new world
 
-    /** Versions the new world can be played in: installed ones that aren't older than the world. The first one is the likeliest. */
-    private Object versions() {
-        World w = world().world;
-        List<String> out = new ArrayList<>();
-        for (GameVersions.Installed i : GameVersions.installed()) if (i.dataVersion() >= w.dataVersion) out.add(i.id());
-        String own = GameVersions.instanceVersion(w.dir);
-        if (own != null && out.remove(own)) out.add(0, own);
-        return out.isEmpty() ? List.of(w.versionName) : out;
-    }
-
-    private static Check.Target target(String version) { return new Check.Target(version, GameVersions.blendingMarker(version)); }
-
     private Object check(String version) throws IOException {
-        OpenWorld w = world();
-        Check.Report report = Check.run(w.scan, w.plan.keep(), target(version));
+        Check.Report report = world().check(version);
         List<Object> issues = new ArrayList<>();
         for (Check.Issue i : report.issues().subList(0, Math.min(LARGEST_ISSUE_LIST, report.issues().size()))) {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -338,7 +324,7 @@ final class Api {
         Map<String, ChunkSet> keep = w.plan.keep();
         if (keep.isEmpty()) throw new Bad("Turn on at least one dimension to regenerate. Right now the new world would be the same as this one");
         boolean sharp = r.yes("sharp");
-        ServerJars.Ready server = sharp && Check.run(w.scan, keep, target(version)).sharpNeedsServer() ? servers.ready(version) : null;
+        ServerJars.Ready server = sharp && w.check(version).sharpNeedsServer() ? servers.ready(version) : null;
         creation = Task.start("create", changed, job -> WorldCopy.run(w.world, new WorldCopy.Options(output, name, keep, sharp, server), job));
         return Map.of("id", creation.id);
     }
