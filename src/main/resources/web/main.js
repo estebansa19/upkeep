@@ -18,7 +18,7 @@ import { Tiles } from './tiles.js';
  * round (of the scan), planned (the plan is about all of the land), ready (and it can be changed) }. checked: the rounds that the
  * report is about.
  */
-const app = { world: null, dimensions: new Map(), current: null, versions: [], version: '', report: null, checked: '', reading: 0, state: {} };
+const app = { world: null, dimensions: new Map(), current: null, versions: [], version: '', report: null, checked: '', reading: 0, state: {}, shown: 0, later: null };
 
 const tiles = new Tiles((name) => {
   const [world, dimension, level, region, version] = name.split('/'), [rx, rz] = region.split(',');
@@ -76,7 +76,7 @@ async function readWorld() {
   checks++; // an answer about the old world doesn't count any more
   Object.assign(app, { world, versions, version: versions[0], report: null, checked: '', reading: 0 });
   app.dimensions = new Map(world.dimensions.map(({ key, label, regions }) => [key, {
-    key, label, regions, land: new Map(), loaded: 0, round: 0, planned: false, ready: false, looked: 0,
+    key, label, regions, land: new Map(), loaded: 0, round: 0, planned: false, ready: false, lookAt: 0,
     plan: new Plan((keys) => { map.changed(keys, { fade: true }); saver.add(key, keys); }),
   }]));
   document.title = `${world.name} – Upkeep`;
@@ -164,14 +164,15 @@ async function readNewRegions(d) {
   }
 }
 
-const LOOK_AGAIN = 400; // milliseconds
+// Reading has to stay fast, so the pauses between two looks at it are at least this many milliseconds, or times as long as the look.
+const LAND_AGAIN = 200, LOOK_AGAIN = 400, TIMES = 12;
 
 /** Shows the places in what was read so far. Only when all of it is known they can be changed. */
 async function lookForPlaces(d) {
-  if (d.planned || d.loaded === 0 || performance.now() - d.looked < LOOK_AGAIN) return;
-  d.looked = Infinity;
-  const { round } = d, plan = await get('found', { dimension: d.key }).catch(() => null);
-  d.looked = performance.now();
+  if (d.planned || d.loaded === 0 || performance.now() < d.lookAt) return;
+  d.lookAt = Infinity;
+  const { round } = d, since = performance.now(), plan = await get('found', { dimension: d.key }).catch(() => null), now = performance.now();
+  d.lookAt = now + Math.max(LOOK_AGAIN, TIMES * (now - since));
   if (!plan || d.planned || d.round !== round || app.dimensions.get(d.key) !== d) return;
   d.plan.load(plan);
   if (d !== app.current) return;
@@ -186,11 +187,17 @@ function onState(state) {
   if (!state.scan) return;
   const scans = Object.entries(state.scan), done = scans.reduce((n, [, s]) => n + s.done, 0), total = scans.reduce((n, [, s]) => n + s.total, 0);
   const allRead = scans.every(([, s]) => s.ready), round = scans.map(([, s]) => s.round).join();
-  app.reading = allRead ? 1 : done / Math.max(1, total);
+  const before = app.reading;
+  app.reading = allRead ? 1 : Math.floor(100 * done / Math.max(1, total)) / 100;
   const now = state.scan[app.current?.key];
-  if (now && (now.done > app.current.loaded || now.round !== app.current.round || (now.ready && !app.current.ready))) readDimension(app.current);
+  if (now && (now.done > app.current.loaded || now.round !== app.current.round || (now.ready && !app.current.ready))) {
+    if (now.ready || performance.now() - app.shown > LAND_AGAIN) {
+      app.shown = performance.now();
+      readDimension(app.current);
+    } else app.later ??= setTimeout(() => { app.later = null; onState(app.state); }, LAND_AGAIN); // drawing the map for every region would slow the reading down
+  }
   $('locked').hidden = !state.locked;
-  if (!allRead) panel.showSummary();
+  if (!allRead) { if (app.reading !== before) panel.showSummary(); }
   else if (app.checked !== round) {
     app.checked = round;
     check();

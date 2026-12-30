@@ -57,7 +57,7 @@ input[type=checkbox]:indeterminate::after { content: ""; position: absolute; ins
 
 progress { width: 100%; height: 6px; border: 0; appearance: none; background: var(--line); }
 progress::-webkit-progress-bar { background: var(--line); }
-progress::-webkit-progress-value { background: var(--keep); transition: width .2s; }
+progress::-webkit-progress-value { background: var(--keep); }
 
 /* a bit of land, as it looks on the map */
 .swatch { display: inline-block; flex: none; width: 14px; height: 14px; }
