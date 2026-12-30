@@ -216,11 +216,6 @@ public final class Nbt {
         return o instanceof Number n ? n.longValue() : def;
     }
 
-    public static double decimal(Object parent, String key, double def) {
-        Object o = parent instanceof Map<?, ?> m ? m.get(key) : null;
-        return o instanceof Number n ? n.doubleValue() : def;
-    }
-
     public static boolean has(Object parent, String key) {
         return parent instanceof Map<?, ?> m && m.containsKey(key);
     }

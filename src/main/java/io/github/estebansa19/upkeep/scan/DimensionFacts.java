@@ -6,7 +6,6 @@ import io.github.estebansa19.upkeep.select.ChunkSet;
 import io.github.estebansa19.upkeep.world.Dimension;
 import io.github.estebansa19.upkeep.world.World.Landmark;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
