@@ -20,7 +20,7 @@ public final class WorldFinder {
         List<Path> vanilla = os.contains("win") ? List.of(Paths.get(appData, ".minecraft"))
             : os.contains("mac") ? List.of(Paths.get(home, "Library/Application Support/minecraft"))
             : List.of(Paths.get(home, ".minecraft"));
-        for (Path mc : vanilla) addSaves(out, mc.resolve("saves"), "Minecraft", null);
+        for (Path mc : vanilla) addSaves(out, mc.resolve("saves"), "Minecraft Launcher", null);
 
         List<Path> instanceRoots = new ArrayList<>();
         if (os.contains("win")) {

@@ -12,7 +12,7 @@ import java.util.TreeMap;
 
 /** What one region (32x32 chunks) holds, per chunk index 0..1023. Cached on disk next to the map tile. */
 public final class RegionData {
-    static final int FORMAT = 6; // bump whenever scan results change, so caches are rebuilt
+    static final int FORMAT = 7; // bump whenever scan results change, so caches are rebuilt
 
     public static final byte NONE = 0, UNFINISHED = 1, FULL = 2, DAMAGED = 3;
 
