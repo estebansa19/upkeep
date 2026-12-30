@@ -1,5 +1,6 @@
 package io.github.estebansa19.upkeep;
 
+import io.github.estebansa19.upkeep.job.Parallel;
 import io.github.estebansa19.upkeep.nbt.Nbt;
 import io.github.estebansa19.upkeep.render.BlockColors;
 import io.github.estebansa19.upkeep.render.Png;
@@ -10,6 +11,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.stream.IntStream;
 
 import static io.github.estebansa19.upkeep.TestWorld.list;
 import static io.github.estebansa19.upkeep.TestWorld.map;
@@ -18,15 +20,20 @@ import static io.github.estebansa19.upkeep.TestWorld.map;
  * Makes up a world that looks like somebody played in it: rivers, forests, desert and snow, land explored along a few trips,
  * and builds. For the pictures in the docs, which should never show somebody's real world:
  * {@code SceneryWorld <folder> <name> <seed> [small]}.
+ *
+ * <p>With a number instead of "small" it is a world for measuring (tools/measure.mjs): that many such lands of about 9,000 chunks next
+ * to each other, with rock, ores, caves, light and heightmaps in every chunk, so that reading one takes as long as in a real world.
  */
 public final class SceneryWorld {
     private static final int SEA = 62, VIEW = 10; // chunks around the player that the game generates
+    private static final int LAND = 8 * 512; // blocks from one land to the next, whole regions
     private static final String OAK = "minecraft:oak_planks", STONE = "minecraft:stone_bricks", COBBLE = "minecraft:cobblestone";
 
     private final TestWorld world;
     private final long seed;
     private final Random random;
     private final List<int[]> flat = new ArrayList<>(); // {x, z, radius, height} of leveled ground
+    private boolean deep;
 
     private SceneryWorld(Path folder, long seed) throws IOException {
         this.world = new TestWorld(Files.createDirectories(folder));
@@ -37,7 +44,9 @@ public final class SceneryWorld {
     public static void main(String[] args) throws Exception {
         Path folder = Path.of(args[0]);
         SceneryWorld scenery = new SceneryWorld(folder, Long.parseLong(args[2]));
-        if (args.length > 3) scenery.small(); else scenery.large();
+        if (args.length > 3 && !args[3].equals("small")) scenery.deepLands(Integer.parseInt(args[3]));
+        else if (args.length > 3) scenery.small();
+        else scenery.large(0, 0);
         scenery.world.level("LevelName", args[1]).level("LastPlayed", System.currentTimeMillis() - 86_400_000L * (Long.parseLong(args[2]) % 40)).write();
         Files.write(folder.resolve("icon.png"), scenery.picture());
     }
@@ -49,18 +58,33 @@ public final class SceneryWorld {
         world.level("SpawnX", 8).level("SpawnZ", 8);
     }
 
-    private void large() throws IOException {
-        for (int[] site : new int[][] { { 0, 0, 74, 68 }, { 640, -150, 40, 70 }, { -520, 250, 14, 72 }, { 300, 560, 34, 67 }, { -640, -420, 26, 69 }, { -1010, 640, 46, 78 }, { 170, -430, 10, 70 } }) flat.add(site);
+    /** This land and {@code count - 1} more around it, each far enough away to have region files of its own. */
+    private void deepLands(int count) throws IOException {
+        int side = (int) Math.ceil(Math.sqrt(count));
+        Parallel.forEach(IntStream.range(1, count).boxed().toList(), i -> {
+            SceneryWorld next = new SceneryWorld(world.folder, seed);
+            next.deep = true;
+            next.large((i % side) * LAND, (i / side) * LAND);
+            next.world.writeChunks();
+        });
+        deep = true;
+        large(0, 0);
+    }
+
+    private void large(int x, int z) throws IOException {
+        for (int[] site : new int[][] { { 0, 0, 74, 68 }, { 640, -150, 40, 70 }, { -520, 250, 14, 72 }, { 300, 560, 34, 67 }, { -640, -420, 26, 69 }, { -1010, 640, 46, 78 }, { 170, -430, 10, 70 } })
+            flat.add(new int[] { x + site[0], z + site[1], site[2], site[3] });
         int[][] trips = { { 0, 0, 640, -150 }, { 640, -150, 1240, -420 }, { 0, 0, -520, 250 }, { -520, 250, -1010, 640 }, { 0, 0, 300, 560 }, { 300, 560, 860, 760 }, { 0, 0, 170, -430 }, { 170, -430, -640, -420 }, { -640, -420, -1180, -260 }, { 170, -430, 420, -980 } };
-        for (int i = 0; i < 10; i++) explore((int) (260 * Math.cos(i * 0.63)), (int) (230 * Math.sin(i * 0.63)), 0, 0);
-        for (int[] t : trips) explore(t[0], t[1], t[2], t[3]);
-        village(0, 0);
-        castle(-1010, 640);
-        lighthouse(640, -150);
-        portal(-520, 250);
-        tradingHall(300, 560);
-        ranch(-640, -420);
-        stay(860, 760, 95); // somebody mined here: time, but nothing placed
+        for (int i = 0; i < 10; i++) explore(x + (int) (260 * Math.cos(i * 0.63)), z + (int) (230 * Math.sin(i * 0.63)), x, z);
+        for (int[] t : trips) explore(x + t[0], z + t[1], x + t[2], z + t[3]);
+        village(x, z);
+        castle(x - 1010, z + 640);
+        lighthouse(x + 640, z - 150);
+        portal(x - 520, z + 250);
+        tradingHall(x + 300, z + 560);
+        ranch(x - 640, z - 420);
+        stay(x + 860, z + 760, 95); // somebody mined here: time, but nothing placed
+        if (x != 0 || z != 0) return;
         world.level("SpawnX", 170).level("SpawnZ", -430);
         nether();
         end();
@@ -91,6 +115,7 @@ public final class SceneryWorld {
 
     private void column(TestWorld.TestChunk chunk, int x, int z, int bx, int bz) {
         int h = height(bx, bz);
+        if (deep) chunk.rockBelow(x, z, h);
         for (int y = Math.max(SEA + 1, h + 1); y <= SEA; y++) chunk.block(x, y, z, null);
         if (h < SEA) {
             chunk.block(x, h, z, h > SEA - 5 ? "minecraft:sand" : "minecraft:gravel");
