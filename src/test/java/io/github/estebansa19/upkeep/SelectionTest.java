@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.Random;
 
 import static io.github.estebansa19.upkeep.Tests.check;
 import static io.github.estebansa19.upkeep.Tests.failure;
@@ -29,6 +30,19 @@ final class SelectionTest {
         ChunkSet back = new ChunkSet();
         a.toBytes().forEach((k, mask) -> back.setRegion(ChunkSet.keyX(k), ChunkSet.keyZ(k), mask));
         same(a, back, "through bytes");
+    }
+
+    static void growingAddsEveryChunkAround() {
+        Random random = new Random(7);
+        for (int margin : new int[] { 0, 1, 8, 16 }) {
+            ChunkSet set = new ChunkSet(), expected = new ChunkSet();
+            for (int i = 0; i < 40; i++) {
+                int cx = random.nextInt(200) - 100, cz = random.nextInt(200) - 100;
+                set.add(cx, cz);
+                for (int x = cx - margin; x <= cx + margin; x++) for (int z = cz - margin; z <= cz + margin; z++) expected.add(x, z);
+            }
+            same(expected, set.grown(margin), "margin " + margin);
+        }
     }
 
     static void selectionFilesWorkLikeMcaSelectors() throws Exception {

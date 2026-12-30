@@ -58,6 +58,7 @@ public final class Check {
             dimensions.add(plan(facts, kept, target));
             if (kept == null) continue;
             findLostWork(facts, kept, issues);
+            findExposedWork(facts, kept, issues);
             findUnreadable(facts, kept, issues);
             findCutStructures(facts, kept, issues);
             findFluids(facts, kept, issues);
@@ -86,6 +87,14 @@ public final class Check {
             issues.add(new Issue(Level.DANGER, key, p.x() >> 4, p.z() >> 4, "This would be regenerated, and what is there would be gone", p, p.area()));
         for (Place p : Suggestion.hangouts(facts, kept.copy().addAll(facts.work())))
             issues.add(new Issue(Level.INFO, key, p.x() >> 4, p.z() >> 4, "Nothing is placed here, but Upkeep can't recognize digging or landscaping", p, p.area()));
+    }
+
+    /** Minecraft decorates a new chunk together with its neighbours, so its ore and trees can end up in the outermost chunks you keep. */
+    private static void findExposedWork(DimensionFacts facts, ChunkSet kept, List<Issue> issues) {
+        ChunkSet regenerated = facts.existing.copy().removeAll(kept), exposed = facts.work().retainAll(kept).retainAll(regenerated.grown(1));
+        if (!exposed.isEmpty())
+            issues.add(at(Level.WARNING, facts.dimension.key(), exposed, count(exposed.size(), "chunk", "chunks") + " with something of yours right next to"
+                + " new land. Ore, trees or water of the new land can reach into them, so keep the chunks around them too", exposed.grown(1).retainAll(facts.existing)));
     }
 
     private static void findUnreadable(DimensionFacts facts, ChunkSet kept, List<Issue> issues) {

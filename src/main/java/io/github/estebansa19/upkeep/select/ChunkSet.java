@@ -100,11 +100,36 @@ public final class ChunkSet {
 
     /** Every chunk within {@code margin} chunks of this set (corners included), this set included. */
     public ChunkSet grown(int margin) {
-        ChunkSet out = new ChunkSet();
-        forEach((cx, cz) -> {
-            for (int x = cx - margin; x <= cx + margin; x++) for (int z = cz - margin; z <= cz + margin; z++) out.add(x, z);
+        if (margin < 0 || margin > 16) throw new IllegalArgumentException("a margin of " + margin);
+        ChunkSet wide = new ChunkSet(), out = new ChunkSet();
+        forEachRow((rx, z, row) -> {
+            long middle = (row & 0xffffffffL) << 16, spread = middle; // 16 chunks of the regions at both sides
+            for (int d = 1; d <= margin; d++) spread |= middle << d | middle >>> d;
+            wide.addRow(rx - 1, z, (int) (spread << 16));
+            wide.addRow(rx, z, (int) (spread >>> 16));
+            wide.addRow(rx + 1, z, (int) (spread >>> 48));
         });
+        wide.forEachRow((rx, z, row) -> { for (int d = -margin; d <= margin; d++) out.addRow(rx, z + d, row); });
         return out;
+    }
+
+    /** 32 chunks next to each other: bit i is chunk rx * 32 + i, cz. */
+    @FunctionalInterface
+    private interface RowVisitor { void visit(int rx, int cz, int row); }
+
+    private void forEachRow(RowVisitor visitor) {
+        regions.forEach((k, mask) -> {
+            for (int z = 0; z < 32; z++) {
+                int row = (int) (mask[z >> 1] >>> ((z & 1) << 5));
+                if (row != 0) visitor.visit(keyX(k), (keyZ(k) << 5) + z, row);
+            }
+        });
+    }
+
+    private void addRow(int rx, int cz, int row) {
+        if (row == 0) return;
+        int z = cz & 31;
+        regions.computeIfAbsent(key(rx, cz >> 5), k -> new long[WORDS])[z >> 1] |= (row & 0xffffffffL) << ((z & 1) << 5);
     }
 
     /** The masks as bytes per region (little endian, bit i = chunk index i), for files and the page. Empty regions are left out. */

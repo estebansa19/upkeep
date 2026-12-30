@@ -38,6 +38,15 @@ final class CheckTest {
         check(run(w, house.fix().copy().addAll(ChunkSet.of(30, 3))).safe(), "keeping what it says fixes it");
     }
 
+    static void workNextToNewLandNeedsAChunkAround() throws Exception {
+        TestWorld w = new TestWorld().land(0, 0, 9, 9);
+        w.chunk(4, 4).filledChest(61);
+        Issue exposed = at(run(w, ChunkSet.of(4, 4)), Level.WARNING).get(0);
+        check(exposed.text().startsWith("1 chunk with something of yours right next to new land"), "explained: " + exposed.text());
+        same(ChunkSet.of(4, 4).grown(1), exposed.fix(), "what to keep too");
+        check(at(run(w, exposed.fix()), Level.WARNING).isEmpty(), "nothing to say once it is kept");
+    }
+
     static void theCheckNeverRunsOnHalfAScan() throws Exception {
         TestWorld w = new TestWorld().land(0, 0, 3, 3).level("SpawnX", 8).level("SpawnZ", 8);
         try (WorldScan scan = w.scan()) { // not started: the check is the first to ask

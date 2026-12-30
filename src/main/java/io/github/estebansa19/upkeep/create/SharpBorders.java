@@ -14,6 +14,7 @@ import io.github.estebansa19.upkeep.world.LevelSettings;
 import io.github.estebansa19.upkeep.world.World;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -52,6 +53,7 @@ final class SharpBorders {
             throw new IOException("interrupted", e);
         }
         settings.restore(folder); // a server drops the data packs of mods it doesn't have
+        for (String left : List.of("level.dat_old", "session.lock")) Files.deleteIfExists(folder.resolve(left)); // the old one still has the server's settings
         return finish(folder, keep, damaged, server.dataVersion(), job, problems);
     }
 
