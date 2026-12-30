@@ -1,6 +1,6 @@
 // The dialog that writes the new world: a few choices, progress, and what to do next.
 import { get, post } from './api.js';
-import { $, element } from './dom.js';
+import { $, element, toast } from './dom.js';
 import { count, number, position, size, title } from './format.js';
 
 const dialog = $('createDialog');
@@ -11,7 +11,7 @@ export class CreateDialog {
   #server = null; // what the sharp borders still need
   #writing = null; // id of the creation shown
 
-  /** actions: changeVersion(version), keepIssues(issues), chooseAnother() */
+  /** actions: changeVersion(version), keepIssues(issues), saved() */
   constructor(app, actions) {
     this.#app = app;
     this.#actions = actions;
@@ -127,6 +127,7 @@ export class CreateDialog {
       await this.#actions.saved();
       const { id } = await post('create', { name: $('newName').value, parent: $('newParent').value, version: $('newVersion').value, sharp: this.#sharp });
       this.#writing = id;
+      this.onState(this.#app.state); // a small world may be done already
     } catch (e) {
       this.#fail(e);
     }
@@ -143,8 +144,8 @@ export class CreateDialog {
     else if (creation.result) this.#showResult(creation.result);
     else if (creation.error) this.#end('The new world could not be written', element('p', { class: 'box danger' }, creation.error), element('p', {}, 'Nothing was left behind, and your world was not changed.'));
     else {
-      this.#writing = null;
       dialog.close();
+      toast('Stopped. Nothing was left behind.');
     }
   }
 
