@@ -27,7 +27,9 @@ find nearby, it says so and offers to keep that land.
    while it is writing a world.
 3. **Pick a world.** Worlds of the Minecraft Launcher, Prism Launcher, PolyMC, CurseForge and Modrinth are listed, or paste
    the path of any world folder (the one with `level.dat`), which is listed too from then on. The whole world is read once,
-   which takes seconds to a minute; after that only what changed.
+   which takes seconds, starting where players are; the map and the places fill in meanwhile, and you can change them when all of
+   it is read. After that only the region files that changed are read. The world you played last is read while you still look
+   at the list.
 4. **Look at the places.** Land in color stays, gray land is generated again. Point at a place in the list or at its sign on
    the map and the other lights up too; click it to go there, untick it to give it up. Until you change something, new
    builds are added by themselves the next time; after that your choice stays as it is, and **Use the suggestions** undoes
@@ -93,8 +95,9 @@ The short version, measured on real worlds (details and numbers in [how it works
 - Upkeep only reads the original world (even the "is Minecraft running?" check opens `session.lock` read-only) and doesn't
   write while the game holds the world.
 - The new world is written as "<name> (unfinished)" and gets its real name once everything was checked. If it fails or you
-  cancel, the unfinished folder is deleted.
+  cancel, the unfinished folder is deleted. It also fails when Minecraft opened the world meanwhile.
 - Every kept chunk is compared with the original, and every other chunk is checked to be gone.
+- The new world shares no files with the original: everything in it is a real copy.
 - The page only answers your own computer (`127.0.0.1`), checks the `Host` header, and every request needs a random key
   that changes each time Upkeep starts, so other websites can't use it.
 - Keep backups of worlds you care about anyway.
@@ -128,6 +131,9 @@ straight from the source folder.
 `node tools/take-pictures.mjs` takes the pictures in these pages again, and draws the Windows icon, from worlds it makes up
 itself. Run it after a build when the page looks different.
 
+`node tools/measure.mjs` measures every wait in the real app, in a real browser, on made-up worlds of up to 230,000 chunks.
+Give it two jars and they take turns, so the table shows what a change did. It needs Linux and about 5 GB of disk.
+
 `java build.java --package` also makes the Windows app and its zip. That needs a JDK that can link a runtime, such as Eclipse
 Temurin 25. Releases are built by GitHub Actions, see [releasing](releasing.md).
 
@@ -137,12 +143,12 @@ Project layout:
 src/main/java/io/github/estebansa19/upkeep/
   nbt/ region/ chunk/   Minecraft's files: NBT, region files, chunks of every layout since 1.13
   world/                world folders, dimensions, and the worlds of the launchers
-  scan/                 reads a whole world once and remembers the facts about every chunk
+  scan/                 reads a whole world once and remembers the facts about every chunk, on disk too
   select/               sets of chunks, places, suggestions, and what somebody chose
   create/               the check, writing the new world, and exact borders
   game/                 installed Minecraft versions and the official server
   render/               the map's pictures
-  job/                  background work: progress, cancelling, parallel loops
+  job/                  background work: progress, cancelling, parallel loops, waking up whoever waits for news
   web/                  the local server: page, API, and live state
 src/main/resources/web/ the page: plain HTML, CSS and JavaScript modules
 src/test/java/          tests of the program

@@ -139,6 +139,26 @@ A dedicated server applies the difficulty, game mode and hardcore setting of its
 and mod loaders it doesn't have. So before Upkeep runs one for exact borders it writes those settings from the world into
 `server.properties`, and afterwards it restores the data packs and brands in `level.dat`.
 
+## Reading a world
+
+Nearly all the time goes into unpacking chunks, so Upkeep does that as rarely and as quickly as it can.
+
+- Region files are read in parallel, the ones closest to players, beds and the spawn first. The page asks for what is new and
+  draws it, and now and then it asks which places can be told from the land read so far. Those can still change, so nothing can be
+  edited before everything is read.
+- `region/Inflate.java` unpacks healthy chunks faster than Java's own unpacker. It checks the checksum, and for anything unusual
+  Java's own does it again.
+- Light, biomes and other parts of a chunk that nothing asks for are skipped, not parsed.
+- What was found is kept in `regions.dat`, one file per dimension: every region that was read is added at its end, with a
+  checksum. Next to it are the ready-made pictures for the map. A region counts as changed when its size or time did, and is then
+  read again as a whole. Another Upkeep version, Minecraft version or set of colors starts that file again.
+
+## Writing the new world
+
+A region file is copied as it is stored: Upkeep collects the chunks that stay in one piece of memory, laid out like a new region
+file, and writes that at once. Then it collects them from the original a second time and compares this with every byte that is in
+the copy. Chunks aren't unpacked for that, unless marks have to be removed for exact borders.
+
 ## Finding what players built
 
 `blocks.txt` lists every block of the game and marks the ones that world generation places, made from the game's own data. A block
