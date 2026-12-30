@@ -46,17 +46,16 @@ final class ScanCache {
             clear();
             return found;
         }
-        Map<Long, Integer> sizes = new HashMap<>();
+        Map<Long, ByteBuffer> entries = new HashMap<>(); // the last one about each region
         while (in.remaining() >= ENTRY_HEAD) {
             int length = in.getInt(), checksum = in.getInt();
             if (length <= 0 || length > in.remaining() || checksum(in.slice(in.position(), length)) != checksum) break; // cut off by a crash
-            RegionData data = RegionData.read(in.slice(in.position(), length));
+            ByteBuffer entry = in.slice(in.position(), length);
             in.position(in.position() + length);
-            long key = ChunkSet.key(data.rx, data.rz);
-            found.put(key, data);
-            Integer before = sizes.put(key, length);
-            used += ENTRY_HEAD + length - (before == null ? 0 : ENTRY_HEAD + before);
+            ByteBuffer before = entries.put(ChunkSet.key(entry.getInt(0), entry.getInt(4)), entry);
+            used += ENTRY_HEAD + length - (before == null ? 0 : ENTRY_HEAD + before.capacity());
         }
+        entries.values().parallelStream().map(RegionData::read).toList().forEach(data -> found.put(ChunkSet.key(data.rx, data.rz), data));
         if (in.hasRemaining() || in.capacity() - used > WASTE) rewrite(found.values()); // also when it ends in the middle of an entry
         return found;
     }

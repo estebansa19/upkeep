@@ -58,10 +58,11 @@ public final class Check {
             dimensions.add(plan(facts, kept, target));
             if (kept == null) continue;
             findLostWork(facts, kept, issues);
-            findExposedWork(facts, kept, issues);
+            ChunkSet border = facts.existing.copy().removeAll(kept).grown(1).retainAll(kept);
+            findExposedWork(facts, border, issues);
             findUnreadable(facts, kept, issues);
             findCutStructures(facts, kept, issues);
-            findFluids(facts, kept, issues);
+            findFluids(facts, kept, border, issues);
         }
         issues.sort(Comparator.comparing(Issue::level));
         return new Report(dimensions, issues, target);
@@ -71,11 +72,13 @@ public final class Check {
         Dimension d = facts.dimension;
         ChunkSet stays = kept == null ? facts.existing : kept;
         int[] marked = { 0 }, old = { 0 };
-        stays.forEach((cx, cz) -> {
-            RegionData r = facts.region(cx, cz);
-            int i = ChunkSet.index(cx, cz);
-            marked[0] += r.blending[i];
-            if (target.marker() != null && r.dataVersion[i] < target.marker()) old[0]++;
+        stays.forEachRegion((rx, rz, mask) -> {
+            RegionData r = facts.region(rx << 5, rz << 5);
+            for (int i = 0; r != null && i < 1024; i++) {
+                if ((mask[i >> 6] >>> (i & 63) & 1) == 0) continue;
+                marked[0] += r.blending[i];
+                if (target.marker() != null && r.dataVersion[i] < target.marker()) old[0]++;
+            }
         });
         return new DimensionPlan(d.key(), d.label(), kept != null, facts.existing.size(), stays.size(), facts.kilobytes(facts.existing),
             facts.kilobytes(stays), marked[0], target.marker() == null ? -1 : old[0]);
@@ -90,8 +93,8 @@ public final class Check {
     }
 
     /** Minecraft decorates a new chunk together with its neighbours, so its ore and trees can end up in the outermost chunks you keep. */
-    private static void findExposedWork(DimensionFacts facts, ChunkSet kept, List<Issue> issues) {
-        ChunkSet regenerated = facts.existing.copy().removeAll(kept), exposed = facts.work().retainAll(kept).retainAll(regenerated.grown(1));
+    private static void findExposedWork(DimensionFacts facts, ChunkSet border, List<Issue> issues) {
+        ChunkSet exposed = facts.work().retainAll(border);
         if (!exposed.isEmpty())
             issues.add(at(Level.WARNING, facts.dimension.key(), exposed, count(exposed.size(), "chunk", "chunks") + " with something of yours right next to"
                 + " new land. Ore, trees or water of the new land can reach into them, so keep the chunks around them too", exposed.grown(1).retainAll(facts.existing)));
@@ -114,8 +117,9 @@ public final class Check {
     /** Kept chunks with parts of a structure that starts in a regenerated chunk: the game builds that structure again. */
     private static void findCutStructures(DimensionFacts facts, ChunkSet kept, List<Issue> issues) {
         Map<String, ChunkSet> cut = new TreeMap<>();
-        kept.forEach((cx, cz) -> {
-            for (StructureRef ref : facts.structures(cx, cz))
+        for (RegionData r : facts.regions) r.structures.forEach((i, refs) -> {
+            if (!kept.contains(r.cx(i), r.cz(i))) return;
+            for (StructureRef ref : refs)
                 if (!isMinor(ref.structure()) && facts.existing.contains(ref.startX(), ref.startZ()) && !kept.contains(ref.startX(), ref.startZ()))
                     cut.computeIfAbsent(name(ref.structure()), k -> new ChunkSet()).add(ref.startX(), ref.startZ());
         });
@@ -123,10 +127,11 @@ public final class Check {
             + (starts.size() == 1 ? " is" : " are") + " partly in land you keep. The rest is generated again and may not line up exactly", null)));
     }
 
-    private static void findFluids(DimensionFacts facts, ChunkSet kept, List<Issue> issues) {
+    /** {@code border}: the kept chunks next to land that is generated again. */
+    private static void findFluids(DimensionFacts facts, ChunkSet kept, ChunkSet border, List<Issue> issues) {
         int[][] sides = { { 1, 0, -1 }, { 2, 0, 1 }, { 4, -1, 0 }, { 8, 1, 0 } };
         ChunkSet edges = new ChunkSet();
-        kept.forEach((cx, cz) -> {
+        border.forEach((cx, cz) -> {
             int fluids = facts.region(cx, cz).fluidEdges[ChunkSet.index(cx, cz)];
             for (int[] s : sides)
                 if ((fluids & s[0]) != 0 && facts.existing.contains(cx + s[1], cz + s[2]) && !kept.contains(cx + s[1], cz + s[2])) edges.add(cx, cz);
