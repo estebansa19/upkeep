@@ -72,6 +72,7 @@ async function readWorld() {
     return showWorlds(openWorld);
   }
   const versions = await get('versions');
+  checks++; // an answer about the old world doesn't count any more
   app.dimensions.forEach((d) => tiles.forget(d.key)); // from here on without waiting: the map must not ask for the old world's images again
   Object.assign(app, { world, versions, version: versions[0], report: null, checked: '', reading: 0 });
   app.dimensions = new Map(world.dimensions.map(({ key, label, regions }) => [key, {
@@ -183,13 +184,13 @@ async function check() {
   await saver.flush();
   if (mine !== checks || app.reading < 1) return;
   try {
-    const report = await get('check', { version: app.version });
+    const [report] = await Promise.all([get('check', { version: app.version }), readDimension(app.current)]); // the answer appears together with the places
     if (mine !== checks) return;
     app.report = report;
     panel.showSummary();
     dialog.update();
   } catch (e) {
-    toast(e.message);
+    if (mine === checks) toast(e.message);
   }
 }
 

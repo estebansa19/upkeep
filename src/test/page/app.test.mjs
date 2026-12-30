@@ -192,11 +192,22 @@ test('the app', { skip, timeout: 180_000 }, async (t) => {
 
   await step('shows the land of the world that is open, not of the one before', async () => {
     assert.ok(await green() < 0.05);
+    await page.run(() => { // answers that come late, as on a slow computer
+      const { fetch } = window, late = { land: 300, plan: 600, check: 500 };
+      window.fetch = async (address, ...rest) => {
+        const answer = await fetch(address, ...rest);
+        await new Promise((done) => setTimeout(done, late[/api\/(\w+)/.exec(address)?.[1]] ?? 0));
+        return answer;
+      };
+    });
+    await page.click('.place input');
+    await page.click('.toast button', 'Undo'); // its check is still on the way when the other world opens
     await page.click('#otherWorld');
     await page.type('#folder', join(folder, 'Green'));
     await page.click('#openFolder button');
     await page.untilText('#worldName', /Green/);
     await page.untilText('#checkSummary', /Everything you built stays/);
+    assert.ok(await page.shows('.place'), 'never says so before the places are listed');
     await until('green land', async () => await green() > 0.2);
   });
 
