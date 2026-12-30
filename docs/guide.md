@@ -14,7 +14,7 @@ The README has the short version. This page has the details.
 - the start of the structure your farm needs (fortress, monument, witch hut, pillager outpost)
 
 Finds that are close together become one **place**, named after what matters most in it: Home, Storage, Farm, Portal, Pets,
-Build. Each place stays with 1 chunk around it, which you can change with **⋯** next to "Places to keep".
+Build. Each place stays with 1 chunk around it, which you can change under **Options** next to "Places that stay".
 
 It can't recognize digging, landscaping or a house of dirt and cobblestone. Where somebody spent an hour or more without a
 find nearby, it says so and offers to keep that land.
@@ -26,24 +26,31 @@ find nearby, it says so and offers to keep that land.
    Edge or Brave without tabs, or in your default browser if you have none of them. Close it and Upkeep quits, but never
    while it is writing a world.
 3. **Pick a world.** Worlds of the Minecraft Launcher, Prism Launcher, PolyMC, CurseForge and Modrinth are listed, or paste
-   the path of any world folder (the one with `level.dat`). The whole world is read once, which takes seconds to a minute;
-   after that only what changed.
-4. **Look at the places.** Bright land with a green line stays. Dark land is generated again. Click a place in the list to
-   see it on the map, and use its switch to give it up. Until you change something, new builds are added by themselves the
-   next time; after that your choice stays as it is, and **Go back to the suggestions** undoes that.
-5. **Change the map** if you want. Choose **Keep** or **Regenerate** above it and paint, or hold `Shift` and drag a rectangle.
-   Click any chunk to see what is in it. **Time spent** shows where players were.
-6. **Other dimensions.** The Nether and the End are copied as they are. Switch on "Regenerate the Nether" on its tab when a
-   new version changed how it generates.
-7. **Read the line above the button.** It always says whether something of yours would be lost. Open it for the details:
-   every note has **Show**, and **Keep it** if there is something to keep.
+   the path of any world folder (the one with `level.dat`), which is listed too from then on. The whole world is read once,
+   which takes seconds to a minute; after that only what changed.
+4. **Look at the places.** Land in color stays, gray land is generated again. Point at a place in the list or at its sign on
+   the map and the other lights up too; click it to go there, untick it to give it up. Until you change something, new
+   builds are added by themselves the next time; after that your choice stays as it is, and **Use the suggestions** undoes
+   that.
+5. **Change the map** if you want. Choose **Keep** or **Regenerate** above it and paint with a brush or a rectangle. Click any
+   chunk to see what is in it. Everything you change can be undone.
+
+   ![Painting more land that stays](img/paint.png)
+
+   **Time spent** shows where players were, which helps with land that was dug or shaped rather than built on.
+
+   ![Time spent by players, in blue over the gray land](img/time.png)
+6. **Other dimensions.** The Nether and the End are copied. Open their tab and choose **Regenerate the Nether** when a new
+   version changed how it generates.
+7. **Read the line above the button.** It always says whether something of yours would be lost, and **Keep it** brings it
+   back. "Worth a look", below the places, lists what Upkeep can't decide for you.
 8. **Create new world.** Choose its name, the Minecraft version you will play it in, and how new land meets yours:
    **Smooth** (Minecraft blends them) or **Exact** (new land starts right at your chunks). The new world goes next to the
    original, unless you save it somewhere else.
 9. **Play.** Open Minecraft, pick the new world, and explore: land you didn't keep is generated when you get near it.
 
-Choices are saved per world and dimension as you make them. **⋯** also exports and imports them as the selection files of
-**MCA Selector**.
+Choices are saved per world and dimension as you make them. **Options** also exports and imports them as the selection files
+of **MCA Selector**.
 
 To check a download, compare its SHA-256 with `SHA256SUMS.txt` on the same release.
 
@@ -117,6 +124,9 @@ The jar ends up in `build/`. Tests are part of the build (`--skip-tests` leaves 
 the page's run with [Node](https://nodejs.org) 22 or newer and use the app in an installed Chrome or Edge. Without Node or a
 browser those are skipped. While working on the page, start Upkeep with `-Dupkeep.web=src/main/resources/web` to serve it
 straight from the source folder.
+
+`node tools/take-pictures.mjs` takes the pictures in these pages again, and draws the Windows icon, from worlds it makes up
+itself. Run it after a build when the page looks different.
 
 `java build.java --package` also makes the Windows app and its zip. That needs a JDK that can link a runtime, such as Eclipse
 Temurin 25. Releases are built by GitHub Actions, see [releasing](releasing.md).

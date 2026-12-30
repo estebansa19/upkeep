@@ -8,7 +8,10 @@ you explore.
 
 Your original world is never touched.
 
-![Upkeep showing a world: the places it found stay bright, everything dark is generated again](docs/img/plan.png)
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/img/plan-light.png">
+  <img src="docs/img/plan.png" alt="Upkeep showing a world: the places it found are in color and stay, everything gray is generated again">
+</picture>
 
 ## Get it
 
@@ -28,15 +31,15 @@ installs nothing else.
 ## Use it
 
 1. Start Upkeep and **pick your world**.
-2. **Look at the list of places it found.** They stay, everything dark on the map becomes new land. Switch a place off, or
-   paint on the map to keep more.
+2. **Look at the places it found.** What is in color stays, everything gray becomes new land. Untick a place to give it up,
+   or paint on the map to keep more.
 3. **Click Create new world.** "<world> (regenerated)" shows up next to the old one.
 
 Open Minecraft, load the new world, and go exploring.
 
-| It tells you what would be lost | You choose the name, version and border |
+| It tells you what would be lost | You choose the name and the border |
 |---|---|
-| ![A place was switched off, so Upkeep says what would be lost and offers to keep it](docs/img/lost.png) | ![The Create new world dialog](docs/img/create.png) |
+| ![A place was unticked, so Upkeep says what would be lost and offers to keep it](docs/img/lost.png) | ![The Create new world dialog](docs/img/create.png) |
 
 ## Good to know
 
