@@ -64,10 +64,10 @@ export class Land {
     let region = this.#regions.get(r.key);
     tile ??= region?.tile; // while a new image loads, the old one stays
     if (!tile) return false;
-    if (!region) this.#regions.set(r.key, region = { image: null, tile: null, before: null, since: now, stale: true, fade: false });
+    if (!region) this.#regions.set(r.key, region = { image: null, tile: null, before: null, since: -FADE, stale: true, fade: false });
     if (region.stale || region.tile !== tile) {
       const image = paint(r, tile, look);
-      if (!region.image || region.fade) Object.assign(region, { before: region.image, since: now });
+      if (region.image && region.fade) Object.assign(region, { before: region.image, since: now });
       Object.assign(region, { image, tile, stale: false, fade: false });
     }
     const t = calm() ? 1 : Math.min(1, Math.max(0, (now - region.since) / FADE));

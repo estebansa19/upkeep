@@ -97,7 +97,7 @@ function watch() {
     created: () => /is ready|not right|could not/.test(document.querySelector('#createTitle')?.textContent ?? ''),
   };
   const now = () => performance.timeOrigin + performance.now();
-  window.measure = { off: false, seen: {}, pictures: [], last: '', from: now(), reset() { this.seen = {}; this.pictures = []; this.last = ''; this.from = now(); } };
+  window.measure = { off: false, seen: {}, pictures: [], last: '', looked: 0, from: now(), reset() { this.seen = {}; this.pictures = []; this.last = ''; this.looked = 0; this.from = now(); } };
   addEventListener('click', (e) => { if (e.isTrusted) { window.measure.reset(); window.measure.from = performance.timeOrigin + e.timeStamp; } }, true);
   const look = () => {
     requestAnimationFrame(look);
@@ -106,7 +106,8 @@ function watch() {
     for (const [name, there] of Object.entries(signals)) if (!m.seen[name] && there()) m.seen[name] = now();
     if (!shows('#map')) return;
     const map = document.querySelector('#map');
-    if (!map.width) return;
+    if (!map.width || now() - m.looked < (now() - m.from) / 50) return; // to 2% exactly: looking takes time that the program needs
+    m.looked = now();
     small.drawImage(map, 0, 0, 64, 40);
     const { data } = small.getImageData(0, 0, 64, 40), picture = data.join();
     if (picture !== m.last) m.pictures.push({ time: now(), data: Array.from(data) });
