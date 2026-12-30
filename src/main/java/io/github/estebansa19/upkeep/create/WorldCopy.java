@@ -100,8 +100,12 @@ public final class WorldCopy {
         }
     }
 
-    private void checkOutput() throws IOException {
+    private void checkNotOpen() throws IOException {
         if (world.isLocked()) throw new IOException("This world is open in Minecraft. Close the game first.");
+    }
+
+    private void checkOutput() throws IOException {
+        checkNotOpen();
         if (target.startsWith(world.dir) || world.dir.startsWith(target)) throw new IOException("The new world can't be inside the original world's folder.");
         if (Files.exists(target)) {
             try (var children = Files.list(target)) {
@@ -137,6 +141,7 @@ public final class WorldCopy {
             verifyRegion(t, problems);
             job.step();
         });
+        checkNotOpen(); // the game may have saved while this was reading
 
         if (options.server() != null && problems.isEmpty())
             marksRemoved.set(new SharpBorders(work, options.keep(), skippedAsDamaged, options.server(), job).run(problems));

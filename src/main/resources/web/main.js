@@ -1,5 +1,5 @@
 // Connects the parts: the program's state, the map, the side panel and the dialogs.
-import { get, listen, post, postOnExit, url } from './api.js';
+import { get, listen, post, postOnExit, setWorld, url } from './api.js';
 import { hideCard, moveCard, setUpCard, showChunkCard, showPlaceCard } from './card.js';
 import { Chunks } from './chunks.js';
 import { CreateDialog } from './create.js';
@@ -73,6 +73,7 @@ function loadWorld(opened) { return loadingWorld ??= readWorld(opened).finally((
 async function readWorld(opened) {
   await saver.flush();
   const world = opened ?? await get('world');
+  setWorld(world.id);
   if (!world.id) {
     app.world = null;
     showScreen('start');
@@ -138,7 +139,7 @@ const scanOf = (d) => (app.state.world === app.world.id ? app.state.scan[d.key] 
 
 async function readNewRegions(d) {
   while (true) {
-    const early = scanOf(d)?.ready && !d.ready && scanOf(d).round !== d.round ? get('plan', { dimension: d.key }).catch(() => null) : null; // the land is on its way, and this is next
+    const early = scanOf(d)?.ready && d.round === 0 ? get('plan', { dimension: d.key }).catch(() => null) : null; // the land is on its way, and this is next
     const { round, regions } = readLand(await get('land', { dimension: d.key, from: d.loaded }));
     if (round !== d.round) { // the world changed on disk; what was known stays on the map until the new land is here
       const again = d.loaded > 0;
@@ -208,7 +209,7 @@ function onState(state) {
   if (now && (now.done > app.current.loaded || now.round !== app.current.round || (now.ready && !app.current.ready))) {
     if (now.ready || performance.now() - app.shown > LAND_AGAIN) {
       app.shown = performance.now();
-      readDimension(app.current);
+      readDimension(app.current).catch(() => {}); // the next state asks again
     } else app.later ??= setTimeout(() => { app.later = null; onState(app.state); }, LAND_AGAIN); // drawing the map for every region would slow the reading down
   }
   $('locked').hidden = !state.locked;
@@ -235,7 +236,7 @@ async function check() {
     panel.showSummary();
     dialog.update();
   } catch (e) {
-    if (mine === checks) toast(e.message);
+    if (mine === checks && !opening) toast(e.message);
   }
 }
 

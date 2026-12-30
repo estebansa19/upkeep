@@ -1,5 +1,6 @@
 package io.github.estebansa19.upkeep;
 
+import io.github.estebansa19.upkeep.nbt.Nbt;
 import io.github.estebansa19.upkeep.web.Json;
 import io.github.estebansa19.upkeep.web.WebServer;
 import io.github.estebansa19.upkeep.world.RecentWorlds;
@@ -16,6 +17,8 @@ import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -33,8 +36,10 @@ final class WebTest {
         final HttpClient http = HttpClient.newHttpClient();
         final String token;
 
-        Page() throws Exception {
-            server = new WebServer(Tests.folder());
+        Page() throws Exception { this(Tests.folder()); }
+
+        Page(Path data) throws Exception {
+            server = new WebServer(data);
             server.start(0);
             String html = http.send(HttpRequest.newBuilder(URI.create(server.url())).build(), HttpResponse.BodyHandlers.ofString()).body();
             token = html.replaceAll("(?s).*name=\"upkeep-token\" content=\"([^\"]+)\".*", "$1");
@@ -123,6 +128,39 @@ final class WebTest {
         same(null, creation.get("error"), "error");
         same(2.0, in(creation, "result").get("keptChunks"), "both places, without a margin");
         check(World.isWorld(w.dir.resolveSibling("Fresh_ start")), "in a folder Windows accepts");
+    }
+
+    /** The world that was played last is read while the list is shown. */
+    static void aWorldPlayedWhileTheListIsShownIsReadAgain() throws Exception {
+        World w = world();
+        Path data = Tests.folder();
+        new RecentWorlds(data.resolve("recent-worlds.txt")).add(w.dir);
+        Page page = new Page(data);
+        same(200, page.send("GET", "worlds", null).statusCode(), "the list");
+        for (int i = 0; i < 600 && !isThere(data, "regions.dat"); i++) Thread.sleep(50);
+        check(isThere(data, "regions.dat"), "it is read already");
+        Map<String, Object> level = Nbt.readFile(w.dir.resolve("level.dat"));
+        Nbt.compound(level, "Data").put("LevelName", "Played since");
+        Nbt.writeFileGzip(w.dir.resolve("level.dat"), level);
+        Files.createDirectories(w.dir.resolve("dimensions/minecraft/the_end/region"));
+        Files.setLastModifiedTime(w.dir.resolve("level.dat"), FileTime.fromMillis(System.currentTimeMillis() + 5_000));
+        Map<String, Object> opened = page.post("open", "path", w.dir);
+        same("Played since", opened.get("name"), "what level.dat says now");
+        same(3, list(opened, "dimensions").size(), "the End was visited for the first time");
+    }
+
+    private static boolean isThere(Path folder, String name) throws IOException { try (var files = Files.walk(folder)) { return files.anyMatch(f -> f.endsWith(name)); } }
+
+    /** Two windows can show Upkeep, but only one world is open. */
+    static void aChangeNeverReachesAnotherWorld() throws Exception {
+        World first = world(), second = world();
+        Page page = new Page();
+        Object before = page.post("open", "path", first.dir).get("id");
+        page.post("open", "path", second.dir);
+        String nothing = Base64.getEncoder().encodeToString(new byte[128]), at = "?world=" + ((Number) before).intValue();
+        check(page.mistake("edit" + at, "dimension", "overworld", "regions", Map.of("0,0", nothing)).contains("another world"), "a late change is refused");
+        check(page.mistake("create" + at, "name", "X", "parent", second.dir.getParent(), "version", "26.3", "sharp", false).contains("another world"), "and so is a late click");
+        same(0, list(page.get("check?version=26.3"), "issues").size(), "nothing would be lost in the other one");
     }
 
     static void openedWorldsAreRemembered() throws Exception {
