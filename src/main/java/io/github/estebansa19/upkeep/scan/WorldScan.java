@@ -1,5 +1,6 @@
 package io.github.estebansa19.upkeep.scan;
 
+import io.github.estebansa19.upkeep.job.Moves;
 import io.github.estebansa19.upkeep.render.BlockColors;
 import io.github.estebansa19.upkeep.render.Png;
 import io.github.estebansa19.upkeep.select.ChunkSet;
@@ -239,7 +240,7 @@ public final class WorldScan implements Closeable {
     private static void replace(Path target, Writer writer) throws IOException {
         Path tmp = target.resolveSibling(target.getFileName() + ".tmp" + Thread.currentThread().threadId());
         writer.write(tmp);
-        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        Moves.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
     }
 
     /** The image at half its size; each pixel is the average of the visible ones among four. */

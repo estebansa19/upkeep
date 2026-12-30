@@ -1,6 +1,7 @@
 package io.github.estebansa19.upkeep.job;
 
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** A job running in the background, and how it ended. */
 public final class Task {
@@ -8,8 +9,11 @@ public final class Task {
     public interface Work { Object run(Job job) throws Exception; }
 
     /** What the page shows. {@code result} and {@code error} stay null until it ends; both are null after cancelling. */
-    public record State(String phase, long done, long total, boolean running, Object result, String error) {}
+    public record State(int id, String phase, long done, long total, boolean running, Object result, String error) {}
 
+    private static final AtomicInteger started = new AtomicInteger();
+
+    public final int id = started.incrementAndGet();
     private final Job job = new Job();
     private volatile boolean running = true;
     private volatile Object result;
@@ -41,5 +45,5 @@ public final class Task {
 
     public void cancel() { job.cancel(); }
 
-    public State state() { return new State(job.phase(), job.done(), job.total(), running, result, error); }
+    public State state() { return new State(id, job.phase(), job.done(), job.total(), running, result, error); }
 }

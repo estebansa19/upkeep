@@ -6,6 +6,8 @@ import io.github.estebansa19.upkeep.select.Plan;
 import io.github.estebansa19.upkeep.select.SelectionFile;
 import io.github.estebansa19.upkeep.world.Dimension;
 
+import java.io.FileInputStream;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -77,6 +79,21 @@ final class SelectionTest {
             Plan.View again = new Plan(saved, scan).view(d);
             same(ChunkSet.of(0, 0), again.keep(), "after an edit it stays as somebody left it");
             check(!again.automatic() && !again.regenerate(), "switches are remembered");
+        }
+    }
+
+    static void savingWaitsForWhoeverReadsTheFile() throws Exception {
+        Path saved = Tests.folder();
+        try (WorldScan scan = house().scan()) {
+            Dimension d = scan.world.dimension("overworld");
+            Plan plan = new Plan(saved, scan);
+            plan.follow(d, 2);
+            InputStream antivirus = new FileInputStream(saved.resolve("overworld.csv").toFile());
+            Thread.startVirtualThread(() -> {
+                try (antivirus) { Thread.sleep(200); } catch (Exception e) { throw new IllegalStateException(e); }
+            });
+            plan.follow(d, 3);
+            same(3, new Plan(saved, scan).view(d).margin(), "saved after the file was free again");
         }
     }
 

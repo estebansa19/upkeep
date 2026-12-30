@@ -206,11 +206,11 @@ final class Api {
         Plan.View v = world().plan.view(d);
         List<Object> places = new ArrayList<>();
         for (Place p : v.suggestion().places()) places.add(place(p));
-        return Map.of("regenerate", v.regenerate(), "automatic", v.automatic(), "margin", v.margin(), "keep", masks(v.keep()), "places", places);
+        return Map.of("regenerate", v.regenerate(), "margin", v.margin(), "keep", masks(v.keep()), "places", places);
     }
 
     private static Map<String, Object> place(Place p) {
-        return Map.of("kind", p.kind(), "x", p.x(), "z", p.z(), "chunks", p.core().size(), "contents", p.contents(), "area", masks(p.area()));
+        return Map.of("kind", p.kind(), "x", p.x(), "z", p.z(), "contents", p.contents(), "core", masks(p.core()), "area", masks(p.area()));
     }
 
     private Object edit(Request r) throws IOException {
@@ -303,7 +303,7 @@ final class Api {
         if (!r.yes("acceptEula")) throw new Bad("Accept the Minecraft EULA first");
         servers.acceptEula(version);
         download = Task.start("server-download", job -> { servers.download(version, job); return version; });
-        return Map.of();
+        return Map.of("id", download.id);
     }
 
     private synchronized Object create(Request r) throws IOException {
@@ -320,7 +320,7 @@ final class Api {
         boolean sharp = r.yes("sharp");
         ServerJars.Ready server = sharp && Check.run(w.scan, keep, target(version)).sharpNeedsServer() ? servers.ready(version) : null;
         creation = Task.start("create", job -> WorldCopy.run(w.world, new WorldCopy.Options(output, name, keep, sharp, server), job));
-        return Map.of();
+        return Map.of("id", creation.id);
     }
 
     private Object cancel() {

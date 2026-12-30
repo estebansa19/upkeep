@@ -2,6 +2,7 @@ package io.github.estebansa19.upkeep.create;
 
 import io.github.estebansa19.upkeep.game.ServerJars;
 import io.github.estebansa19.upkeep.job.Job;
+import io.github.estebansa19.upkeep.job.Moves;
 import io.github.estebansa19.upkeep.job.Parallel;
 import io.github.estebansa19.upkeep.nbt.Nbt;
 import io.github.estebansa19.upkeep.region.RegionFile;
@@ -24,6 +25,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -294,7 +296,7 @@ public final class WorldCopy {
         Files.deleteIfExists(target); // an empty folder somebody picked
         for (int attempt = 1; ; attempt++) {
             try {
-                Files.move(work, target);
+                Moves.move(work, target);
                 return;
             } catch (IOException e) { // a virus scanner may still hold a file it just checked
                 if (attempt == 20) throw new IOException("The new world is ready, but it could not be renamed. It is in " + work, e);
@@ -343,6 +345,6 @@ public final class WorldCopy {
 
     private static String megabytes(long bytes) {
         long mb = Math.max(1, bytes >> 20);
-        return mb >= 1024 ? String.format("%.1f GB", mb / 1024.0) : mb + " MB";
+        return mb >= 1024 ? String.format(Locale.ENGLISH, "%.1f GB", mb / 1024.0) : mb + " MB";
     }
 }

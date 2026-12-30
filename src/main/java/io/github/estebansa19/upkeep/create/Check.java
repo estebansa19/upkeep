@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -83,9 +84,8 @@ public final class Check {
         String key = facts.dimension.key();
         for (Place p : Suggestion.places(facts, facts.work().removeAll(kept), 1))
             issues.add(new Issue(Level.DANGER, key, p.x() >> 4, p.z() >> 4, "This would be regenerated, and what is there would be gone", p, p.area()));
-        for (Place p : Suggestion.hangouts(facts, kept))
-            issues.add(new Issue(Level.INFO, key, p.x() >> 4, p.z() >> 4, "You spent " + p.contents().hours() + " h here. Upkeep sees nothing"
-                + " placed, but it can't recognize digging or landscaping", p, p.area()));
+        for (Place p : Suggestion.hangouts(facts, kept.copy().addAll(facts.work())))
+            issues.add(new Issue(Level.INFO, key, p.x() >> 4, p.z() >> 4, "Nothing is placed here, but Upkeep can't recognize digging or landscaping", p, p.area()));
     }
 
     private static void findUnreadable(DimensionFacts facts, ChunkSet kept, List<Issue> issues) {
@@ -136,7 +136,7 @@ public final class Check {
         return new Issue(level, dimension, first[0], first[1], text, null, fix);
     }
 
-    private static String count(int n, String one, String many) { return n == 1 ? "1 " + one : String.format("%,d %s", n, many); }
+    private static String count(int n, String one, String many) { return n == 1 ? "1 " + one : String.format(Locale.ENGLISH, "%,d %s", n, many); }
 
     /** Structures that are everywhere and hardly matter when cut. */
     private static boolean isMinor(String structure) {

@@ -54,19 +54,26 @@ final class Build {
         tool("jar", List.of("--create", "--file", jar.toString(), "--manifest", manifest.toString(), "-C", CLASSES.toString(), "."));
     }
 
+    /** The program's tests and the page's tests at the same time: they share nothing. */
     private static void test(Path jar) throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString(), classPath = CLASSES + File.pathSeparator + TEST_CLASSES;
-        run(new ProcessBuilder(java, "-cp", classPath, TESTS));
         List<String> page = new ArrayList<>(List.of("node", "--test"));
         try (Stream<Path> files = Files.list(Path.of("src/test/page"))) { files.filter(f -> f.toString().endsWith(".test.mjs")).sorted().forEach(f -> page.add(f.toString())); }
-        ProcessBuilder node = new ProcessBuilder(page);
+        ProcessBuilder node = new ProcessBuilder(page).redirectErrorStream(true);
         node.environment().putAll(Map.of("UPKEEP_JAVA", java, "UPKEEP_JAR", jar.toString(), "UPKEEP_TEST_CLASS_PATH", classPath));
+        Process pageTests = null;
         try {
-            run(node);
+            pageTests = node.start();
         } catch (IOException noNode) {
             if (System.getenv("CI") != null) throw noNode;
             System.out.println("Node isn't installed: the page's tests were skipped");
         }
+        boolean good = new ProcessBuilder(java, "-cp", classPath, TESTS).inheritIO().start().waitFor() == 0;
+        if (pageTests != null) {
+            pageTests.getInputStream().transferTo(System.out);
+            good &= pageTests.waitFor() == 0;
+        }
+        if (!good) fail("Tests failed");
     }
 
     // ------------------------------------------------------------------ the Windows app: Upkeep.exe with its own small Java
@@ -102,10 +109,6 @@ final class Build {
     private static void tool(String name, List<String> args) {
         ToolProvider tool = ToolProvider.findFirst(name).orElseThrow(() -> new IllegalStateException("This Java has no " + name + ": use a full JDK"));
         if (tool.run(System.out, System.err, args.toArray(new String[0])) != 0) fail(name + " failed");
-    }
-
-    private static void run(ProcessBuilder command) throws Exception {
-        if (command.inheritIO().start().waitFor() != 0) fail(command.command().get(0) + " failed");
     }
 
     private static void fail(String why) {

@@ -1,5 +1,6 @@
 package io.github.estebansa19.upkeep.select;
 
+import io.github.estebansa19.upkeep.job.Moves;
 import io.github.estebansa19.upkeep.scan.DimensionFacts;
 import io.github.estebansa19.upkeep.scan.WorldScan;
 import io.github.estebansa19.upkeep.world.Dimension;
@@ -57,12 +58,22 @@ public final class Plan {
 
     /** Replaces the masks of some regions (see ChunkSet.toBytes). */
     public void edit(Dimension d, Map<Long, byte[]> regions) throws IOException {
-        ChunkSet keep = view(d).keep().copy();
-        regions.forEach((key, mask) -> keep.setRegion(ChunkSet.keyX(key), ChunkSet.keyZ(key), mask));
-        choose(d, keep);
+        scan.facts(d); // waits outside of the lock
+        synchronized (this) {
+            ChunkSet keep = view(d).keep().copy();
+            regions.forEach((key, mask) -> keep.setRegion(ChunkSet.keyX(key), ChunkSet.keyZ(key), mask));
+            choose(d, keep);
+        }
     }
 
-    public synchronized void choose(Dimension d, ChunkSet keep) throws IOException { put(d, new Choice(choice(d).regenerate(), choice(d).margin(), keep)); }
+    /** Choosing exactly what is suggested, for example by undoing a change, is following the suggestions again. */
+    public void choose(Dimension d, ChunkSet keep) throws IOException {
+        DimensionFacts facts = scan.facts(d);
+        synchronized (this) {
+            Choice c = choice(d);
+            put(d, new Choice(c.regenerate(), c.margin(), keep.equals(suggestion(facts, c.margin()).keep()) ? null : keep));
+        }
+    }
 
     /** Back to following the suggestions, with this many chunks around everything. */
     public synchronized void follow(Dimension d, int margin) throws IOException {
@@ -117,6 +128,6 @@ public final class Plan {
             + (c.edited() == null ? "" : SelectionFile.format(c.edited()));
         Path tmp = file(d).resolveSibling(d.key() + ".csv.tmp");
         Files.writeString(tmp, text, StandardCharsets.UTF_8);
-        Files.move(tmp, file(d), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        Moves.move(tmp, file(d), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 }

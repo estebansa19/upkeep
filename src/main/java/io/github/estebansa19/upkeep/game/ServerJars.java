@@ -1,6 +1,7 @@
 package io.github.estebansa19.upkeep.game;
 
 import io.github.estebansa19.upkeep.job.Job;
+import io.github.estebansa19.upkeep.job.Moves;
 import io.github.estebansa19.upkeep.web.Json;
 
 import java.io.*;
@@ -113,7 +114,7 @@ public final class ServerJars {
                 for (int n; (n = in.read(b)) > 0; ) { out.write(b, 0, n); md.update(b, 0, n); job.progress(done += n, size); }
             }
             if (!HexFormat.of().formatHex(md.digest()).equalsIgnoreCase(sha1)) throw new IOException("The download was damaged (SHA-1 mismatch). Try again.");
-            Files.move(tmp, jar(version), StandardCopyOption.REPLACE_EXISTING);
+            Moves.move(tmp, jar(version), StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(tmp); // a failed or damaged download leaves nothing behind
         }

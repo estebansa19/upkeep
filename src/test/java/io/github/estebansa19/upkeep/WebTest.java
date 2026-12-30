@@ -95,7 +95,7 @@ final class WebTest {
         page.waitFor(WebTest::isRead);
         same(4, list(page.get("land?dimension=overworld&from=0"), "regions").size(), "regions of the map");
         Map<String, Object> plan = page.get("plan?dimension=overworld");
-        check(Boolean.TRUE.equals(plan.get("regenerate")) && Boolean.TRUE.equals(plan.get("automatic")), "ready without a click");
+        same(true, plan.get("regenerate"), "ready without a click");
         same(2, list(plan, "places").size(), "house and chest");
         same(0, list(page.get("check?version=26.3"), "issues").size(), "nothing to check");
 

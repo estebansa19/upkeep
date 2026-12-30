@@ -1,5 +1,7 @@
 package io.github.estebansa19.upkeep.region;
 
+import io.github.estebansa19.upkeep.job.Moves;
+
 import java.io.*;
 import java.nio.file.*;
 import java.util.List;
@@ -18,7 +20,7 @@ public final class RegionWriter {
             Files.deleteIfExists(external(file, rx * 32 + (e.index() & 31), rz * 32 + (e.index() >> 5)));
         Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
         write(tmp, rx, rz, entries);
-        Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+        Moves.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
     }
 
     private static Path external(Path region, int cx, int cz) { return region.resolveSibling("c." + cx + "." + cz + ".mcc"); }
