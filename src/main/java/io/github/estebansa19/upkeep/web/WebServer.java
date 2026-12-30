@@ -60,7 +60,7 @@ public final class WebServer {
                 if (p == 0) throw taken;
             }
         }
-        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor()); // an open page holds one connection all the time
+        server.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("web-", 1).factory())); // not virtual ones: a few that work hard would keep all others waiting
         server.createContext("/", this::handle);
         server.start();
     }

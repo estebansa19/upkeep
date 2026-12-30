@@ -138,7 +138,7 @@ public final class Main {
     private static String send(String url, String token, String body) throws IOException {
         HttpURLConnection c = (HttpURLConnection) URI.create(url).toURL().openConnection(Proxy.NO_PROXY);
         c.setConnectTimeout(500);
-        c.setReadTimeout(body == null ? 2_000 : 60_000);
+        c.setReadTimeout(body == null ? 5_000 : 60_000);
         if (body != null) {
             c.setDoOutput(true);
             c.setRequestProperty("X-Upkeep-Token", token);
