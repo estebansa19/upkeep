@@ -90,9 +90,20 @@ final class Build {
         tool("jpackage", List.of("--type", "app-image", "--name", "Upkeep", "--app-version", version, "--vendor", "Esteban Alzate",
             "--description", "Upkeep - keep your Minecraft builds, regenerate the rest", "--copyright", "Copyright (c) 2026 Esteban Alzate",
             "--icon", "packaging/upkeep.ico", "--input", input.toString(), "--main-jar", jar.getFileName().toString(), "--main-class", MAIN, "--dest", dist.toString(),
-            "--add-modules", modules, "--jlink-options", "--strip-debug --no-header-files --no-man-pages --strip-native-commands --compress=zip-6"));
+            "--add-modules", modules, "--jlink-options", "--strip-debug --no-header-files --no-man-pages --compress=zip-6 --generate-cds-archive"));
+        keepOneArchive(dist);
         zip(dist, zip);
         System.out.println("built " + dist.resolve("Upkeep/Upkeep.exe") + " and " + zip);
+    }
+
+    /** Java starts faster with its own classes prepared in classes.jsa. The other archives are for more than 32 GB of memory and for special options. */
+    private static void keepOneArchive(Path app) throws IOException {
+        try (Stream<Path> files = Files.walk(app)) {
+            for (Path f : files.filter(f -> f.toString().endsWith(".jsa")).toList()) {
+                f.toFile().setWritable(true); // Windows doesn't delete read-only files
+                if (!f.endsWith("classes.jsa")) Files.delete(f);
+            }
+        }
     }
 
     private static void zip(Path folder, Path zip) throws IOException {
