@@ -6,6 +6,8 @@ import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.file.*;
 import java.util.Arrays;
+import java.util.BitSet;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,9 +36,7 @@ public final class RegionFile implements Closeable {
         fileLength = file.length();
         byte[] header = new byte[2 * SECTOR];
         file.readFully(header);
-        DataInputStream in = new DataInputStream(new ByteArrayInputStream(header));
-        for (int i = 0; i < 1024; i++) locations[i] = in.readInt();
-        for (int i = 0; i < 1024; i++) timestamps[i] = in.readInt();
+        ByteBuffer.wrap(header).asIntBuffer().get(locations).get(timestamps);
     }
 
     /** Opens r.X.Z.mca; the coordinates come from the file name. */
@@ -85,14 +85,77 @@ public final class RegionFile implements Closeable {
         int len = stored.getInt(), comp = stored.get() & 0xff;
         int cx = cx(idx), cz = cz(idx);
         if ((comp & EXTERNAL_FLAG) != 0) {
-            Path ext = path.resolveSibling("c." + cx + "." + cz + ".mcc");
+            Path ext = externalFile(idx);
             if (!Files.exists(ext)) throw new IOException("missing external chunk file " + ext.getFileName());
             return new RawChunk(comp & 0x7f, Files.readAllBytes(ext), true);
         }
-        if (len < 1 || len > sectors * SECTOR - 4 || off + 4 + len > fileLength)
+        if (!fits(idx, len))
             throw new IOException("bad length " + len + " for chunk " + cx + "," + cz + " in " + path.getFileName());
         return new RawChunk(comp, Arrays.copyOfRange(stored.array(), 5, 4 + len), false);
     }
+
+    /** A whole region file in memory with some chunks of another one, exactly as they are stored there. */
+    public record Packed(ByteBuffer file, BitSet chunks, boolean external) {}
+
+    /**
+     * Collects {@code wanted} into a new region file, reading what lies next to each other at once. Chunks whose entry is damaged
+     * are left out. {@code memory} is used again if it is large enough.
+     */
+    public Packed pack(BitSet wanted, ByteBuffer memory) throws IOException {
+        BitSet chunks = (BitSet) wanted.clone();
+        chunks.stream().filter(i -> !has(i) || (long) (locations[i] >>> 8) * SECTOR + 5 > fileLength).forEach(chunks::clear);
+        while (true) {
+            int[] order = chunks.stream().boxed().sorted(Comparator.comparingInt(i -> locations[i] >>> 8)).mapToInt(i -> i).toArray();
+            int size = 2 * SECTOR;
+            for (int i : order) size += (locations[i] & 0xff) * SECTOR;
+            ByteBuffer out = memory != null && memory.capacity() >= size ? memory.clear().limit(size) : ByteBuffer.allocateDirect(size);
+            memory = out;
+            for (int i = 0; i < 2 * SECTOR; i += 8) out.putLong(i, 0);
+            BitSet damaged = new BitSet();
+            boolean external = false;
+            for (int from = 0, to, at = 2 * SECTOR; from < order.length; from = to) {
+                int next = locations[order[from]] >>> 8, start = at;
+                for (to = from; to < order.length && locations[order[to]] >>> 8 == next; to++) {
+                    int sectors = locations[order[to]] & 0xff;
+                    out.putInt(order[to] * 4, at / SECTOR << 8 | sectors).putInt(SECTOR + order[to] * 4, timestamps[order[to]]);
+                    next += sectors;
+                    at += sectors * SECTOR;
+                }
+                readSectors(out.slice(start, at - start), (long) (locations[order[from]] >>> 8) * SECTOR);
+            }
+            for (int i : order) {
+                int at = (out.getInt(i * 4) >>> 8) * SECTOR, length = out.getInt(at);
+                boolean outside = (out.get(at + 4) & EXTERNAL_FLAG) != 0;
+                external |= outside;
+                if (outside ? !Files.exists(externalFile(i)) : !fits(i, length)) damaged.set(i);
+            }
+            if (damaged.isEmpty()) return new Packed(out.rewind(), chunks, external);
+            chunks.andNot(damaged);
+        }
+    }
+
+    /** Fills {@code out} from the file; what is past its end is zero. */
+    private void readSectors(ByteBuffer out, long from) throws IOException {
+        while (out.hasRemaining()) {
+            int n = file.getChannel().read(out, from);
+            if (n < 0) break;
+            from += n;
+        }
+        while (out.hasRemaining()) out.put((byte) 0);
+    }
+
+    private boolean fits(int idx, int length) {
+        return length >= 1 && length <= (locations[idx] & 0xff) * SECTOR - 4 && (long) (locations[idx] >>> 8) * SECTOR + 4 + length <= fileLength;
+    }
+
+    /** Whether the chunk has a file of its own. */
+    public synchronized boolean isExternal(int idx) throws IOException {
+        file.seek((long) (locations[idx] >>> 8) * SECTOR + 4);
+        return (file.read() & EXTERNAL_FLAG) != 0;
+    }
+
+    /** Where a chunk that is too large for the region file is. */
+    public Path externalFile(int idx) { return path.resolveSibling("c." + cx(idx) + "." + cz(idx) + ".mcc"); }
 
     public Map<String, Object> nbt(int idx) throws IOException {
         RawChunk r = raw(idx);

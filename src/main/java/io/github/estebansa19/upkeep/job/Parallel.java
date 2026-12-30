@@ -16,12 +16,12 @@ public final class Parallel {
     /** Runs {@code work} for every item. After the first failure no new items start, and that failure is thrown. */
     public static <T> void forEach(List<T> items, Work<T> work) throws IOException {
         AtomicInteger next = new AtomicInteger();
-        AtomicReference<Exception> failure = new AtomicReference<>();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
         Runnable worker = () -> {
             for (int i; failure.get() == null && (i = next.getAndIncrement()) < items.size(); ) {
                 try {
                     work.run(items.get(i));
-                } catch (IOException | RuntimeException e) {
+                } catch (Throwable e) { // also when the memory is full: the item isn't done
                     failure.compareAndSet(null, e);
                 }
             }
@@ -41,5 +41,6 @@ public final class Parallel {
         if (interrupted) Thread.currentThread().interrupt();
         if (failure.get() instanceof IOException e) throw e;
         if (failure.get() instanceof RuntimeException e) throw e;
+        if (failure.get() instanceof Error e) throw e;
     }
 }
