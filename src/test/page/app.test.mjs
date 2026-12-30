@@ -148,6 +148,50 @@ test('the app', { skip, timeout: 180_000 }, async (t) => {
     await until('my own selection', async () => await saved() === mine);
     await page.click('#followAgain');
     await until('the suggestions', async () => /automatic=true/.test(await saved()));
+    await until('the page to show them', async () => !await page.shows('#handMade'));
+  });
+
+  await step('shows what is saved when something changes while an answer is on its way', async () => {
+    const agrees = async (what) => {
+      const [shown, kept] = await page.run(async () => {
+        const { get } = await import('./api.js'), { places, keep } = await get('plan', { dimension: 'overworld' }), { Chunks } = await import('./chunks.js');
+        return [[...document.querySelectorAll('.place input')].map((e) => e.checked), places.map((p) => Chunks.from(p.core).shared(Chunks.from(keep)) > 0)];
+      });
+      assert.deepEqual(shown, kept, what);
+      return shown;
+    };
+    await page.run(() => { // answers with a whole selection come late
+      const { fetch } = window;
+      window.late = 0;
+      window.fetch = async (address, ...rest) => {
+        const answer = await fetch(address, ...rest);
+        if (/api\/(follow|plan)/.test(address)) {
+          await new Promise((done) => setTimeout(done, 600));
+          window.late++;
+        }
+        return answer;
+      };
+    });
+    const change = async (start) => {
+      await page.run(() => { window.late = 0; });
+      await start();
+      await new Promise((done) => setTimeout(done, 200));
+      await page.click('.place input');
+      await page.untilText('#checkSummary', /Storage would be lost/);
+      await until('the late answer', () => page.run(() => window.late > 0));
+      await new Promise((done) => setTimeout(done, 1500));
+    };
+    await change(() => page.run(() => { const e = document.querySelector('#margin'); e.dispatchEvent(new Event('change')); }));
+    assert.equal((await agrees('after going back to the suggestions'))[0], false);
+    await page.click('.place input');
+    await page.untilText('#checkSummary', /Everything you built stays/);
+    const [region] = (await readdir(world, { recursive: true })).filter((f) => /overworld.region.r\.[-\d.]+mca$/.test(f));
+    await utimes(join(world, region), new Date(), new Date(Date.now() + 30_000)); // somebody played
+    await change(() => page.run(() => dispatchEvent(new Event('focus'))));
+    assert.equal((await agrees('after the world was read again'))[0], false);
+    await page.click('.place input');
+    await page.untilText('#checkSummary', /Everything you built stays/);
+    await until('the suggestions', async () => /automatic=true/.test(await saved()));
   });
 
   await step('keeps a change that is made while the world changes on disk', async () => {
