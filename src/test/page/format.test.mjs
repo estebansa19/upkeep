@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ago, contents, count, describe, duration, parsePosition, size, structure } from '../../main/resources/web/format.js';
+import { ago, contents, count, describe, duration, parsePosition, size, structure, timeLeft } from '../../main/resources/web/format.js';
 
 test('sizes, counts and times', () => {
   assert.equal(size(512), '512 KB');
@@ -11,6 +11,14 @@ test('sizes, counts and times', () => {
   assert.equal(duration(45), '45 minutes');
   assert.equal(duration(135), '2 h 15 min');
   assert.equal(duration(6000), '100 hours');
+});
+
+test('how long something still takes, once that can be told', () => {
+  assert.equal(timeLeft(10, 100, 1000), null, 'too early');
+  assert.equal(timeLeft(1, 100, 60_000), null, 'hardly started');
+  assert.equal(timeLeft(25, 100, 60_000), 'about 3 minutes left');
+  assert.equal(timeLeft(90, 100, 60_000), 'less than a minute left');
+  assert.equal(timeLeft(100, 100, 60_000), null, 'done');
 });
 
 test('how long ago a world was played', () => {

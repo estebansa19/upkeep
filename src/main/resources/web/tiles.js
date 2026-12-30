@@ -6,7 +6,7 @@ export class Tiles {
   #address;
   #onLoad;
   #images = new Map();
-  #loading = new Set();
+  #loading = new Map(); // name -> whether it is still wanted once it arrives
   #inView = [];
   #others = [];
   #waiting = new Map(); // name -> functions to call with the image
@@ -19,6 +19,9 @@ export class Tiles {
 
   /** The image, or undefined while it isn't there. */
   image(name) { return this.#images.get(name) ?? undefined; }
+
+  /** Whether it was asked for already, even if there is no such image. */
+  has(name) { return this.#images.has(name); }
 
   /** What the map shows right now, most important first. Replaces what it asked for before. */
   show(names) {
@@ -35,7 +38,10 @@ export class Tiles {
     });
   }
 
-  forget(dimension) { for (const name of [...this.#images.keys()]) if (name.startsWith(dimension + '/')) this.#images.delete(name); }
+  forget(dimension) {
+    for (const name of [...this.#images.keys()]) if (name.startsWith(dimension + '/')) this.#images.delete(name);
+    for (const name of this.#loading.keys()) if (name.startsWith(dimension + '/')) this.#loading.set(name, false);
+  }
 
   #next() {
     while (this.#loading.size < AT_ONCE) {
@@ -46,13 +52,16 @@ export class Tiles {
   }
 
   #fetch(name) {
-    this.#loading.add(name);
+    this.#loading.set(name, true);
     const image = new Image();
     const done = (result) => {
+      const wanted = this.#loading.get(name);
       this.#loading.delete(name);
-      this.#images.set(name, result);
-      this.#waiting.get(name)?.forEach((resolve) => resolve(result ?? undefined));
-      this.#waiting.delete(name);
+      if (wanted) {
+        this.#images.set(name, result);
+        this.#waiting.get(name)?.forEach((resolve) => resolve(result ?? undefined));
+        this.#waiting.delete(name);
+      } else if (this.#waiting.has(name)) this.#others.push(name);
       this.#onLoad();
       this.#next();
     };

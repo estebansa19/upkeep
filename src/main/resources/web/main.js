@@ -1,11 +1,12 @@
 // Connects the parts: the program's state, the map, the side panel and the dialogs.
 import { get, listen, post, postOnExit, url } from './api.js';
-import { hideCard, showChunkCard, showPlaceCard } from './card.js';
+import { hideCard, moveCard, setUpCard, showChunkCard, showPlaceCard } from './card.js';
 import { Chunks, decode } from './chunks.js';
 import { CreateDialog } from './create.js';
-import { $, element, toast } from './dom.js';
-import { parsePosition } from './format.js';
-import { timeColor, WorldMap } from './map.js';
+import { $, element, fill, toast } from './dom.js';
+import { duration, number, parsePosition, title } from './format.js';
+import { minutesOf, TIME_FROM, TIME_TO, timeColor } from './land.js';
+import { WorldMap } from './map.js';
 import { Panel } from './panel.js';
 import { Plan } from './plan.js';
 import { Saver } from './saver.js';
@@ -20,21 +21,21 @@ const app = { world: null, dimensions: new Map(), current: null, versions: [], v
 
 const tiles = new Tiles((name) => {
   const [dimension, level, region] = name.split('/'), [rx, rz] = region.split(',');
-  return url('tile', { dimension, level, rx, rz, round: app.dimensions.get(dimension).round });
+  return url('tile', { world: app.world.id, dimension, level, rx, rz, round: app.dimensions.get(dimension).round }); // the browser reuses what has the same address
 }, () => map.draw());
 
 const map = new WorldMap($('map'), tiles, {
-  onPointer: (at) => { $('position').textContent = at ? `${at.x}, ${at.z}` : ''; },
-  onView: hideCard,
+  onPointer: showSpot,
+  onView: () => { moveCard(map); showScale(); },
   onPaint: afterChange,
-  onPlace: (place, pixel) => showPlaceCard(place, app.current.plan.stateOf(place), pixel, (keep) => togglePlace(place, keep)),
+  onPointAt: pointAt,
+  onPlace: openPlace,
   onChunk: openChunk,
 });
 
 const panel = new Panel(app, tiles, {
-  switchTo, togglePlace, create: () => dialog.open(), keepIssue: (issue) => keepIssues([issue]),
-  hoverPlace: (place) => { map.highlight = place; map.draw(); },
-  showPlace: (place) => { map.moved = true; map.fit(place.area.bounds, { sharpest: 3 }); },
+  switchTo, togglePlace, keepIssues, pointAt, create: () => dialog.open(), setMargin: follow,
+  showPlace: (place) => { map.moved = true; map.fit(place.area.bounds, { closest: 3 }); },
   showIssue: async (issue) => { await switchTo(app.dimensions.get(issue.dimension)); map.goTo(issue.x, issue.z); },
   setRegenerate: async (on) => {
     app.current.plan.regenerate = on;
@@ -42,7 +43,6 @@ const panel = new Panel(app, tiles, {
     showCurrent();
     check();
   },
-  setMargin: (margin) => follow(margin),
 });
 
 const dialog = new CreateDialog(app, {
@@ -66,25 +66,28 @@ function loadWorld() { return loadingWorld ??= readWorld().finally(() => { loadi
 async function readWorld() {
   await saver.flush();
   const world = await get('world');
-  $('start').hidden = Boolean(world.id);
-  $('app').hidden = !world.id;
   if (!world.id) {
     app.world = null;
+    showScreen('start');
     return showWorlds(openWorld);
   }
-  app.dimensions.forEach((d) => tiles.forget(d.key));
-  Object.assign(app, { world, report: null, checked: '', reading: 0, versions: await get('versions') });
-  app.version = app.versions[0];
+  const versions = await get('versions');
+  checks++; // an answer about the old world doesn't count any more
+  app.dimensions.forEach((d) => tiles.forget(d.key)); // from here on without waiting: the map must not ask for the old world's images again
+  Object.assign(app, { world, versions, version: versions[0], report: null, checked: '', reading: 0 });
   app.dimensions = new Map(world.dimensions.map(({ key, label, regions }) => [key, {
     key, label, regions, time: new Map(), loaded: 0, round: 0, ready: false,
-    plan: new Plan((keys) => { map.changed(keys); saver.add(key, keys); }),
+    plan: new Plan((keys) => { map.changed(keys, { fade: true }); saver.add(key, keys); }),
   }]));
   document.title = `${world.name} – Upkeep`;
   panel.showWorld();
   panel.showSummary();
+  showScreen('app');
   await switchTo([...app.dimensions.values()][0]);
   if (app.state.world === world.id) onState(app.state);
 }
+
+function showScreen(name) { for (const screen of ['start', 'app']) $(screen).hidden = screen !== name; }
 
 /** Before anything is read, only the outer size of the world is known. */
 function fitRegions(regions) {
@@ -95,8 +98,9 @@ function fitRegions(regions) {
 
 /** After the plan of the dimension on the map changed as a whole. */
 function showCurrent() {
-  if (!app.current.plan.regenerate) setMode('move');
-  map.changed();
+  if (!canEdit()) setMode('move');
+  hideCard();
+  map.changed(null, { fade: true });
   panel.showDimension();
   showLegend();
 }
@@ -104,9 +108,11 @@ function showCurrent() {
 async function switchTo(dimension) {
   if (app.current === dimension) return;
   app.current = dimension;
+  if (!canEdit()) setMode('move');
   hideCard();
   map.show(dimension);
   panel.showDimension();
+  panel.showSummary();
   showLegend();
   map.moved = false;
   if (dimension.ready) fitPlaces();
@@ -138,7 +144,9 @@ async function readNewRegions(d) {
     d.loaded += regions.length;
     if (d === app.current) map.changed(regions.map((r) => `${r.rx},${r.rz}`));
     if (regions.length) continue;
-    if (!app.state.scan?.[d.key]?.ready || d.ready) return;
+    const scan = app.state.world === app.world.id ? app.state.scan[d.key] : null; // the state may still be about the world before
+    if (d.ready || !scan?.ready || scan.round !== round) return;
+    if (d.loaded < scan.done) continue;
     d.plan.load(await get('plan', { dimension: d.key }));
     d.ready = true;
     if (d === app.current) {
@@ -176,13 +184,13 @@ async function check() {
   await saver.flush();
   if (mine !== checks || app.reading < 1) return;
   try {
-    const report = await get('check', { version: app.version });
+    const [report] = await Promise.all([get('check', { version: app.version }), readDimension(app.current)]); // the answer appears together with the places
     if (mine !== checks) return;
     app.report = report;
     panel.showSummary();
     dialog.update();
   } catch (e) {
-    toast(e.message);
+    if (mine === checks) toast(e.message);
   }
 }
 
@@ -195,6 +203,7 @@ function afterChange() {
 function togglePlace(place, keep) {
   app.current.plan.toggle(place, keep);
   afterChange();
+  if (!keep) toast(`${title(place)} will be generated again`, undo);
 }
 
 async function keepIssues(issues) {
@@ -206,37 +215,83 @@ async function keepIssues(issues) {
   afterChange();
 }
 
-async function follow(margin) {
+/** Takes over a selection the program answered. What was kept until now is one undo away. */
+async function replacePlan(route, body, said) {
   const d = app.current;
   await saver.flush();
-  d.plan.load(await post('follow', { dimension: d.key, margin }));
+  d.plan.load(await post(route, { dimension: d.key, ...body }), { undoable: true });
   showCurrent();
   check();
+  toast(said, d.plan.canUndo ? undo : null);
 }
 
-async function openChunk(cx, cz, pixel) {
+function follow(margin) { return replacePlan('follow', { margin }, 'Using the suggestions'); }
+
+function pointAt(place) {
+  map.pointAt(place);
+  panel.pointAt(place);
+}
+
+function openPlace(place) {
+  panel.pointAt(place, { scroll: true });
+  map.mark(place.area);
+  showPlaceCard(place, app.current.plan.stateOf(place), (keep) => togglePlace(place, keep));
+  moveCard(map);
+}
+
+async function openChunk(cx, cz, x, z) {
   const d = app.current, chunk = d.plan.exists.has(cx, cz) ? await get('chunk', { dimension: d.key, cx, cz }) : { exists: false };
   const state = !d.plan.regenerate ? null : d.plan.keep.has(cx, cz) ? 'kept' : 'lost';
-  showChunkCard({ cx, cz, chunk, state }, pixel, (keep) => {
+  map.mark(Chunks.of([cx, cz]));
+  showChunkCard({ cx, cz, chunk, state }, { x, z }, (keep) => {
     d.plan.change(() => d.plan.paint(cx, cz, keep));
     afterChange();
   });
+  moveCard(map);
 }
+
+// ---- what the bar below the map says
+
+function showSpot(at) {
+  $('position').textContent = at ? `${at.x}, ${at.z}` : '';
+  $('spot').textContent = at && app.current?.ready ? describeSpot(at.x >> 4, at.z >> 4) : '';
+}
+
+function describeSpot(cx, cz) {
+  const { plan, time } = app.current;
+  if (!plan.exists.has(cx, cz)) return 'Not explored yet';
+  const minutes = Math.round(minutesOf(time.get(`${cx >> 5},${cz >> 5}`)[(cz & 31) * 32 + (cx & 31)]));
+  return `${!plan.regenerate || plan.keep.has(cx, cz) ? 'Stays' : 'Generated again'}${minutes > 0 ? `, ${duration(minutes)} spent here` : ''}`;
+}
+
+const ROUND_LENGTHS = [8, 16, 32, 64, 128, 256, 512, 1000, 2000, 5000, 10_000, 20_000];
+
+function showScale() {
+  const blocks = ROUND_LENGTHS.findLast((n) => n * map.scale <= 110) ?? ROUND_LENGTHS[0], [bar, text] = $('scale').children;
+  bar.style.width = `${blocks * map.scale}px`;
+  text.textContent = `${number(blocks)} blocks`;
+}
+
+const HINTS = { move: '', keep: 'The right mouse button moves the map', regenerate: 'The right mouse button moves the map' };
 
 // ---- controls
 
+const canEdit = () => app.current?.ready && app.current.plan.regenerate;
+
 function setMode(mode) {
+  if (mode !== 'move' && !canEdit()) return;
   map.mode = mode;
   hideCard();
-  for (const b of document.querySelectorAll('[data-mode]')) b.setAttribute('aria-checked', String(b.dataset.mode === mode));
+  for (const b of document.querySelectorAll('[data-mode]')) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
   $('brushes').hidden = mode === 'move';
+  $('hint').textContent = HINTS[mode];
   $('map').dataset.mode = mode;
   map.draw();
 }
 
 function setBrush(size) {
   map.brush = size;
-  for (const b of document.querySelectorAll('[data-brush]')) b.setAttribute('aria-checked', String(Number(b.dataset.brush) === size));
+  for (const b of document.querySelectorAll('[data-brush]')) b.setAttribute('aria-pressed', String(b.dataset.brush === String(size)));
   map.draw();
 }
 
@@ -244,28 +299,27 @@ function toggleTime() {
   map.showTime = !map.showTime;
   $('timeView').setAttribute('aria-pressed', String(map.showTime));
   showLegend();
-  map.changed();
+  map.changed(null, { fade: true });
 }
 
 function showLegend() {
   const swatch = (name) => element('i', { class: `swatch ${name}` });
   if (!map.showTime) {
-    $('legend').replaceChildren(...(app.current?.plan.regenerate ? [swatch('keep'), 'Stays', swatch('regenerate'), 'New land'] : ['All of this stays']));
+    fill($('legend'), ...(app.current?.plan.regenerate ? [swatch('keep'), 'Stays', swatch('regenerate'), 'Generated again'] : ['All of this stays']));
     return;
   }
-  const bar = element('canvas', { width: 120, height: 10 }), context = bar.getContext('2d');
+  const bar = element('canvas', { width: 120, height: 10 }), context = bar.getContext('2d'), light = matchMedia('(prefers-color-scheme: light)').matches;
   for (let x = 0; x < 120; x++) {
-    const [r, g, b] = timeColor(48 + x * 152 / 120);
-    context.fillStyle = `rgb(${r} ${g} ${b})`;
+    context.fillStyle = `rgb(${timeColor(TIME_FROM + x * (TIME_TO - TIME_FROM) / 120, light).join(' ')})`;
     context.fillRect(x, 0, 1, 10);
   }
-  $('legend').replaceChildren('10 min', bar, '100 h');
+  fill($('legend'), '10 minutes', bar, '100 hours');
 }
 
 function fitPlaces() {
   const { plan } = app.current, box = plan.regenerate && plan.places.length ? Chunks.from({}) : null;
   if (box) for (const place of plan.places) { const b = place.area.bounds; box.set(b.x1, b.z1, true); box.set(b.x2, b.z2, true); }
-  map.fit((box ?? plan.exists).bounds);
+  map.fit((box ?? plan.exists).bounds, { animate: map.moved });
 }
 
 const undo = () => { app.current.plan.undo(); afterChange(); };
@@ -275,16 +329,12 @@ function everything(keep) {
   const { plan } = app.current;
   plan.change(() => plan.paintAll(keep ? plan.exists : plan.keep, keep));
   afterChange();
+  toast(keep ? 'Everything stays' : 'Nothing stays', undo);
 }
 
 async function importSelection(file) {
-  const d = app.current;
   try {
-    await saver.flush();
-    d.plan.load(await post('import', { dimension: d.key, text: await file.text() }));
-    showCurrent();
-    check();
-    toast('Selection imported');
+    await replacePlan('import', { text: await file.text() }, 'Selection imported');
   } catch (e) {
     toast(e.message);
   }
@@ -295,7 +345,7 @@ async function exportSelection() {
   element('a', { href: url('export', { dimension: app.current.key }), download: `${app.world.name} ${app.current.label}.csv` }).click();
 }
 
-const BRUSHES = [1, 3, 7, 15];
+const BRUSHES = [1, 3, 7, 15, 'box'];
 const nextBrush = (step) => setBrush(BRUSHES[Math.max(0, Math.min(BRUSHES.length - 1, BRUSHES.indexOf(map.brush) + step))]);
 
 const KEYS = {
@@ -317,7 +367,7 @@ function onKey(e) {
 
 function setUpControls() {
   for (const b of document.querySelectorAll('[data-mode]')) b.addEventListener('click', () => setMode(b.dataset.mode));
-  for (const b of document.querySelectorAll('[data-brush]')) b.addEventListener('click', () => setBrush(Number(b.dataset.brush)));
+  for (const b of document.querySelectorAll('[data-brush]')) b.addEventListener('click', () => setBrush(Number(b.dataset.brush) || 'box'));
   const clicks = {
     undo, redo, timeView: toggleTime, zoomIn: () => map.zoom(1.5), zoomOut: () => map.zoom(1 / 1.5), fitPlaces, keepAll: () => everything(true), keepNone: () => everything(false),
     importButton: () => $('importFile').click(), exportButton: exportSelection, followAgain: () => follow(app.current.plan.margin), helpButton: () => $('helpDialog').showModal(),
@@ -332,13 +382,14 @@ function setUpControls() {
     e.preventDefault();
     const at = parsePosition($('goToInput').value);
     if (at) map.goTo(at.x, at.z);
-    else toast('Type a position like 120 -340');
+    else toast('Type a position like 120, -340');
   });
   addEventListener('keydown', onKey);
   addEventListener('focus', () => { if (app.world) post('refresh').catch(() => {}); }); // the world may have been played meanwhile
   addEventListener('pagehide', () => { for (const [dimension, regions] of saver.take()) postOnExit('edit', { dimension, regions }); });
 }
 
+setUpCard(() => map.mark(null));
 setUpControls();
 setMode('move');
 setBrush(3);

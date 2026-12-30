@@ -1,47 +1,42 @@
 // The map: draws a dimension, and turns the mouse into moves, clicks and paint.
-import { outline } from './chunks.js';
-import { PLACE_ICONS } from './dom.js';
+import { Camera } from './camera.js';
+import { Land, outlineOf } from './land.js';
+import { drawSigns } from './signs.js';
 import { levelFor } from './tiles.js';
 
-const REGION = 512, CHUNK = 16, CLICK_SLOP = 4, PIN = 13;
-const KEEP = '#34d399', LOST = '#fbb315', DARK = '#0d1017';
-const icons = Object.fromEntries(Object.entries(PLACE_ICONS).map(([kind, path]) => [kind, new Path2D(path)]));
-
-/** Hours in one color, from "a few minutes" to "a hundred hours": [r, g, b, a] for the 16-steps-per-doubling value of the program. */
-export function timeColor(value) {
-  if (value < 48) return [13, 16, 23, 150]; // less than 7 minutes
-  const t = Math.min(1, (value - 48) / 152);
-  return [90 + 165 * t, 40 + 180 * t, 10 + 160 * t * t, 190];
-}
+const REGION = 512, CHUNK = 16, CLICK_SLOP = 4;
+const light = matchMedia('(prefers-color-scheme: light)');
 
 export class WorldMap {
   mode = 'move'; // or 'keep', 'regenerate'
-  brush = 3;
+  brush = 3; // chunks, or 'box' to drag a rectangle
   showTime = false;
-  highlight = null; // a place
   moved = false; // whether somebody moved the map, so it shouldn't move by itself
 
   #canvas;
   #context;
   #tiles;
   #events;
+  #colors;
   #dimension = null; // { key, plan, time }
-  #camera = { x: 0, z: 0, scale: 0.5 };
-  #shades = new Map(); // region key -> canvas with a pixel per chunk
-  #outlines = new Map(); // region key -> Path2D in chunks
-  #pins = [];
+  #camera = new Camera(() => ({ w: this.#canvas.clientWidth, h: this.#canvas.clientHeight }));
+  #land = new Land();
+  #pointedAt = null; // the place under the mouse, here or in the list
+  #marked = null; // the chunks the open card is about
+  #signs = [];
   #pointer = null; // { x, y } in pixels
   #drag = null;
   #spaceDown = false;
   #scheduled = false;
-  #flight = null;
 
-  /** events: onChunk(cx, cz, pixel), onPlace(place, pixel), onPaint(), onPointer(x, z or null), onView() */
+  /** events: onChunk(cx, cz, x, z), onPlace(place), onPointAt(place or null), onPaint(), onPointer(x, z or null), onView() */
   constructor(canvas, tiles, events) {
     this.#canvas = canvas;
     this.#context = canvas.getContext('2d');
     this.#tiles = tiles;
     this.#events = events;
+    this.#readColors();
+    light.addEventListener('change', () => { this.#readColors(); this.changed(); });
     this.#listen();
     new ResizeObserver(() => this.#resize()).observe(canvas);
   }
@@ -50,22 +45,26 @@ export class WorldMap {
 
   show(dimension) {
     this.#dimension = dimension;
-    this.highlight = null;
-    this.changed();
+    this.#pointedAt = this.#marked = null;
+    this.#land.forget();
+    this.draw();
   }
 
-  /** Redraws regions whose kept chunks (or all, without keys) changed. */
-  changed(keys) {
-    if (!keys) {
-      this.#shades.clear();
-      this.#outlines.clear();
-    } else {
-      for (const key of keys) {
-        const [rx, rz] = key.split(',').map(Number);
-        this.#shades.delete(key);
-        for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) this.#outlines.delete(`${rx + dx},${rz + dz}`);
-      }
-    }
+  /** Redraws regions whose kept chunks (or all, without keys) changed; `fade` makes the change easy to see. */
+  changed(keys, { fade = false } = {}) {
+    this.#land.changed(keys, fade);
+    this.draw();
+  }
+
+  pointAt(place) {
+    if (this.#pointedAt === place) return;
+    this.#pointedAt = place;
+    this.draw();
+  }
+
+  /** Draws a line around chunks; null for none. */
+  mark(chunks) {
+    this.#marked = chunks;
     this.draw();
   }
 
@@ -74,206 +73,143 @@ export class WorldMap {
     this.#scheduled = true;
     requestAnimationFrame(() => {
       this.#scheduled = false;
-      this.#paint();
+      const now = performance.now();
+      if (this.#camera.step(now)) this.#events.onView();
+      if (this.#paint(now) || this.#camera.moving) this.draw();
     });
   }
 
-  get #size() { return { w: this.#canvas.clientWidth, h: this.#canvas.clientHeight }; }
+  #readColors() {
+    const style = getComputedStyle(document.documentElement), color = (name) => style.getPropertyValue(`--${name}`).trim();
+    this.#colors = { map: color('map'), panel: color('panel'), ink: color('ink'), keep: color('keep'), onKeep: color('on-keep'), danger: color('danger'), edge: '#111110' };
+    this.#colors.background = [1, 3, 5].map((i) => parseInt(this.#colors.map.slice(i, i + 2), 16));
+  }
 
   #resize() {
-    const ratio = devicePixelRatio, { w, h } = this.#size;
-    this.#canvas.width = w * ratio;
-    this.#canvas.height = h * ratio;
+    const { clientWidth: w, clientHeight: h } = this.#canvas;
+    this.#canvas.width = w * devicePixelRatio;
+    this.#canvas.height = h * devicePixelRatio;
     this.draw();
+    this.#events.onView();
   }
 
-  // ---- camera
+  // ---- where to look
 
-  toBlock(pixel) {
-    const { w, h } = this.#size, { x, z, scale } = this.#camera;
-    return { x: x + (pixel.x - w / 2) / scale, z: z + (pixel.y - h / 2) / scale };
-  }
+  get scale() { return this.#camera.scale; }
+  toPixel(x, z) { return this.#camera.toPixel(x, z); }
 
-  toPixel(x, z) {
-    const { w, h } = this.#size, c = this.#camera;
-    return { x: (x - c.x) * c.scale + w / 2, y: (z - c.z) * c.scale + h / 2 };
-  }
-
-  /** Shows a box of chunks {x1, z1, x2, z2}, at most at `sharpest` pixels per block. */
-  fit(box, { sharpest = 2, animate = true } = {}) {
+  /** Shows a box of chunks {x1, z1, x2, z2}, at most at `closest` pixels per block. */
+  fit(box, { closest = 2, animate = true } = {}) {
     if (!box) return;
-    const { w, h } = this.#size, width = (box.x2 - box.x1 + 1) * CHUNK, height = (box.z2 - box.z1 + 1) * CHUNK;
-    const scale = Math.min(sharpest, (w - 120) / width, (h - 160) / height);
-    this.#flyTo({ x: box.x1 * CHUNK + width / 2, z: box.z1 * CHUNK + height / 2, scale: this.#limit(scale) }, animate);
+    const width = (box.x2 - box.x1 + 1) * CHUNK, height = (box.z2 - box.z1 + 1) * CHUNK, { clientWidth: w, clientHeight: h } = this.#canvas;
+    const scale = Math.min(closest, Math.max(1, w - 120) / width, Math.max(1, h - 120) / height);
+    this.#camera.flyTo({ x: box.x1 * CHUNK + width / 2, z: box.z1 * CHUNK + height / 2, scale }, { animate });
+    this.#viewChanged();
   }
 
   goTo(x, z) {
     this.moved = true;
-    this.#flyTo({ x, z, scale: Math.max(1, this.#camera.scale) }, true);
+    this.#camera.flyTo({ x, z, scale: Math.max(1, this.scale) });
+    this.#viewChanged();
   }
 
-  zoom(factor, pixel) {
-    const { w, h } = this.#size, at = pixel ?? { x: w / 2, y: h / 2 }, under = this.toBlock(at), scale = this.#limit(this.#camera.scale * factor);
+  zoom(factor, pixel = { x: this.#canvas.clientWidth / 2, y: this.#canvas.clientHeight / 2 }) {
     this.moved = true;
-    this.#flight = null;
-    this.#camera = { x: under.x - (at.x - w / 2) / scale, z: under.z - (at.y - h / 2) / scale, scale };
+    this.#camera.zoom(factor, pixel);
     this.#viewChanged();
   }
 
   pan(dx, dy) {
     this.moved = true;
-    this.#flight = null;
-    this.#camera.x -= dx / this.#camera.scale;
-    this.#camera.z -= dy / this.#camera.scale;
+    this.#camera.nudge(dx, dy);
     this.#viewChanged();
   }
-
-  #limit(scale) { return Math.min(8, Math.max(0.004, scale)); }
 
   #viewChanged() {
     this.#events.onView();
     this.draw();
   }
 
-  #flyTo(target, animate) {
-    const from = { ...this.#camera }, start = performance.now(), flight = this.#flight = {};
-    const time = animate && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 350 : 0;
-    const step = (now) => {
-      if (this.#flight !== flight) return;
-      const t = time ? Math.min(1, (now - start) / time) : 1, eased = 1 - (1 - t) ** 3;
-      this.#camera = { x: from.x + (target.x - from.x) * eased, z: from.z + (target.z - from.z) * eased, scale: from.scale * (target.scale / from.scale) ** eased };
-      this.#viewChanged();
-      if (t < 1) requestAnimationFrame(step);
-    };
-    step(start);
-  }
-
   // ---- drawing
 
-  #paint() {
-    const c = this.#context, ratio = devicePixelRatio, { w, h } = this.#size;
-    c.setTransform(ratio, 0, 0, ratio, 0, 0);
-    c.fillStyle = DARK;
+  /** Returns whether something is still fading in. */
+  #paint(now) {
+    const c = this.#context, { clientWidth: w, clientHeight: h } = this.#canvas;
+    c.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+    c.fillStyle = this.#colors.map;
     c.fillRect(0, 0, w, h);
-    if (!this.#dimension) return;
-    const regions = this.#visibleRegions(), { plan, ready } = this.#dimension;
-    this.#drawTiles(regions);
-    c.imageSmoothingEnabled = false;
-    if (this.showTime || (plan.regenerate && ready)) for (const r of regions) c.drawImage(this.#shade(r), r.left, r.top, r.width, r.height);
-    if (plan.regenerate) this.#strokeRegions(regions, (r) => this.#outline(r), KEEP, 1.5);
-    if (this.highlight) this.#strokeRegions(regions, (r) => toPath(outline(this.highlight.area, r.rx, r.rz)), '#ffffff', 2.5);
+    if (!this.#dimension) return false;
+    const regions = this.#visibleRegions(w, h), { plan, ready } = this.#dimension, fading = this.#drawLand(regions, now);
+    if (plan.regenerate && ready) this.#strokeRegions(regions, (r) => this.#land.outline(r.key, r.rx, r.rz, plan), this.#colors.keep, 2);
+    for (const area of new Set([this.#marked, this.#pointedAt?.area])) if (area) this.#strokeRegions(regions, (r) => outlineOf(area, r.rx, r.rz), '#ffffff', 3);
     if (this.mode !== 'move') this.#drawGrid(w, h);
     this.#drawBrush();
-    this.#drawPins(w, h);
+    this.#signs = !plan.regenerate ? [] : drawSigns(c, plan.places, {
+      toPixel: (x, z) => this.toPixel(x, z), width: w, height: h, colors: this.#colors, pointedAt: this.#pointedAt, isLost: (place) => plan.stateOf(place) === 'lost',
+    });
+    return fading;
   }
 
-  #visibleRegions() {
-    const { w, h } = this.#size, side = REGION * this.#camera.scale, out = [];
+  #visibleRegions(w, h) {
+    const side = REGION * this.scale, out = [];
     for (const key of this.#dimension.plan.exists.regions.keys()) {
       const [rx, rz] = key.split(',').map(Number), at = this.toPixel(rx * REGION, rz * REGION);
-      if (at.x + side >= 0 && at.y + side >= 0 && at.x <= w && at.y <= h) out.push({ key, rx, rz, px: at.x, py: at.y, side, ...snapped(at.x, at.y, side) });
+      if (at.x + side >= 0 && at.y + side >= 0 && at.x <= w && at.y <= h) out.push({ key, rx, rz, px: at.x, py: at.y, ...onWholePixels(at.x, at.y, side) });
     }
-    const middle = (r) => (r.px + side / 2 - w / 2) ** 2 + (r.py + side / 2 - h / 2) ** 2;
-    return out.sort((a, b) => middle(a) - middle(b));
+    const fromMiddle = (r) => (r.px + side / 2 - w / 2) ** 2 + (r.py + side / 2 - h / 2) ** 2;
+    return out.sort((a, b) => fromMiddle(a) - fromMiddle(b));
   }
 
-  #drawTiles(regions) {
-    const wanted = levelFor(this.#camera.scale * devicePixelRatio), missing = [], c = this.#context;
-    c.imageSmoothingEnabled = this.#camera.scale * devicePixelRatio < 1;
+  #drawLand(regions, now) {
+    const { key } = this.#dimension, wanted = levelFor(this.scale * devicePixelRatio), name = (level, r) => `${key}/${level}/${r.key}`;
+    const look = { dimension: this.#dimension, showTime: this.showTime, background: this.#colors.background, light: light.matches };
+    let fading = false;
+    this.#context.imageSmoothingEnabled = this.scale * devicePixelRatio < 1;
     for (const r of regions) {
-      const name = (level) => `${this.#dimension.key}/${level}/${r.key}`;
-      const image = [wanted, 0, 1, 2].map((level) => this.#tiles.image(name(level))).find(Boolean); // a wrong size is better than nothing
-      if (image) c.drawImage(image, r.left, r.top, r.width, r.height);
-      missing.push(name(wanted));
+      const tile = [wanted, 0, 1, 2].map((level) => this.#tiles.image(name(level, r))).find(Boolean); // a wrong size is better than nothing
+      if (this.#land.draw(this.#context, r, tile, now, look)) fading = true;
     }
-    this.#tiles.show(missing.filter((name) => !this.#tiles.image(name)));
+    this.#tiles.show(regions.map((r) => name(wanted, r)).filter((n) => !this.#tiles.has(n)));
+    this.#land.tidy(regions);
+    return fading;
   }
 
-  #shade({ key, rx, rz }) {
-    let shade = this.#shades.get(key);
-    if (shade) return shade;
-    shade = new OffscreenCanvas(32, 32);
-    const { plan, time } = this.#dimension, pixels = new ImageData(32, 32), minutes = time.get(key);
-    for (let i = 0; i < 1024; i++) {
-      const cx = rx * 32 + (i & 31), cz = rz * 32 + (i >> 5);
-      if (!plan.exists.has(cx, cz)) continue;
-      if (this.showTime) pixels.data.set(timeColor(minutes[i]), i * 4);
-      else if (!plan.keep.has(cx, cz)) pixels.data.set([13, 16, 23, 178], i * 4);
-    }
-    shade.getContext('2d').putImageData(pixels, 0, 0);
-    this.#shades.set(key, shade);
-    return shade;
-  }
-
-  #outline({ key, rx, rz }) {
-    if (!this.#outlines.has(key)) this.#outlines.set(key, toPath(outline(this.#dimension.plan.keep, rx, rz)));
-    return this.#outlines.get(key);
-  }
-
-  #strokeRegions(regions, path, color, width) {
-    const c = this.#context, scale = CHUNK * this.#camera.scale;
-    c.strokeStyle = color;
+  /** Lines with a dark edge, so they stand out from sand and snow as well as from forest. */
+  #strokeRegions(regions, pathOf, color, width) {
+    const c = this.#context, scale = CHUNK * this.scale, paths = regions.map((r) => [r, pathOf(r)]);
     c.lineCap = 'square';
-    for (const r of regions) {
-      c.save();
-      c.translate(r.px, r.py);
-      c.scale(scale, scale);
-      c.lineWidth = width / scale;
-      c.stroke(path(r));
-      c.restore();
-    }
+    for (const [style, thick] of [[this.#colors.edge, width + 2], [color, width]])
+      for (const [r, path] of paths) {
+        c.save();
+        c.translate(r.px, r.py);
+        c.scale(scale, scale);
+        c.strokeStyle = style;
+        c.lineWidth = thick / scale;
+        c.stroke(path);
+        c.restore();
+      }
   }
 
   #drawGrid(w, h) {
-    const side = CHUNK * this.#camera.scale;
+    const side = CHUNK * this.scale;
     if (side < 9) return;
-    const first = this.toBlock({ x: 0, y: 0 }), c = this.#context, start = this.toPixel(Math.floor(first.x / CHUNK) * CHUNK, Math.floor(first.z / CHUNK) * CHUNK);
+    const first = this.#camera.toBlock({ x: 0, y: 0 }), start = this.toPixel(Math.floor(first.x / CHUNK) * CHUNK, Math.floor(first.z / CHUNK) * CHUNK), c = this.#context;
     c.beginPath();
     for (let x = start.x; x < w; x += side) { c.moveTo(Math.round(x) + 0.5, 0); c.lineTo(Math.round(x) + 0.5, h); }
     for (let y = start.y; y < h; y += side) { c.moveTo(0, Math.round(y) + 0.5); c.lineTo(w, Math.round(y) + 0.5); }
-    c.strokeStyle = 'rgba(255, 255, 255, .13)';
+    c.strokeStyle = light.matches ? 'rgb(0 0 0 / .14)' : 'rgb(255 255 255 / .14)';
     c.lineWidth = 1;
     c.stroke();
   }
 
   #drawBrush() {
     if (this.mode === 'move' || !this.#pointer) return;
-    const box = this.#drag?.box ? this.#rectangle() : this.#brushBox(this.#chunkAt(this.#pointer));
-    const from = this.toPixel(box.x1 * CHUNK, box.z1 * CHUNK), to = this.toPixel((box.x2 + 1) * CHUNK, (box.z2 + 1) * CHUNK), c = this.#context;
-    c.strokeStyle = this.mode === 'keep' ? KEEP : '#ffffff';
-    c.lineWidth = 2;
-    c.setLineDash(this.mode === 'keep' ? [] : [5, 4]);
-    c.strokeRect(from.x, from.y, to.x - from.x, to.y - from.y);
-    c.setLineDash([]);
-  }
-
-  #drawPins(w, h) {
-    const c = this.#context, taken = [];
-    this.#pins = [];
-    for (const place of this.#dimension.plan.regenerate ? this.#dimension.plan.places : []) {
-      const at = this.toPixel(place.x, place.z);
-      if (at.x < -PIN || at.y < -PIN || at.x > w + PIN || at.y > h + PIN) continue;
-      const lost = this.#dimension.plan.stateOf(place) === 'lost', crowded = taken.some((t) => Math.hypot(t.x - at.x, t.y - at.y) < PIN * 1.7);
-      const radius = crowded ? 4 : PIN; // the first of a crowd gets the icon: places come most important first
-      c.beginPath();
-      c.arc(at.x, at.y, radius, 0, 2 * Math.PI);
-      c.fillStyle = lost ? DARK : KEEP;
-      c.fill();
-      c.strokeStyle = lost ? LOST : DARK;
-      c.lineWidth = lost ? 2 : 1.5;
-      c.setLineDash(lost && !crowded ? [4, 3] : []);
-      c.stroke();
-      c.setLineDash([]);
-      if (!crowded) {
-        c.save();
-        c.translate(at.x - 8, at.y - 8);
-        c.scale(16 / 24, 16 / 24);
-        c.fillStyle = lost ? LOST : DARK;
-        c.fill(icons[place.kind], 'evenodd');
-        c.restore();
-        taken.push(at);
-      }
-      this.#pins.push({ ...at, radius: radius + 3, place });
+    const box = this.#drag?.box ? this.#rectangle() : this.#brushBox(this.#chunkAt(this.#pointer)), c = this.#context;
+    const from = this.toPixel(box.x1 * CHUNK, box.z1 * CHUNK), to = this.toPixel((box.x2 + 1) * CHUNK, (box.z2 + 1) * CHUNK);
+    for (const [color, width] of [[this.#colors.edge, 4], [this.mode === 'keep' ? this.#colors.keep : '#ffffff', 2]]) {
+      c.strokeStyle = color;
+      c.lineWidth = width;
+      c.strokeRect(from.x, from.y, to.x - from.x, to.y - from.y);
     }
   }
 
@@ -291,29 +227,32 @@ export class WorldMap {
     canvas.addEventListener('pointercancel', () => this.#release(null));
     canvas.addEventListener('pointerleave', () => {
       this.#pointer = null;
+      this.#events.onPointAt(null);
       this.#events.onPointer(null);
       this.draw();
     });
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.zoom(Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0016)), at(e));
+      const speed = e.deltaMode ? 0.05 : e.ctrlKey ? 0.01 : 0.0018; // lines, a pinch on a touchpad, pixels
+      this.zoom(Math.exp(-e.deltaY * speed), at(e));
     }, { passive: false });
     addEventListener('keydown', (e) => { if (e.code === 'Space' && document.activeElement === canvas) { this.#spaceDown = true; e.preventDefault(); } });
     addEventListener('keyup', (e) => { if (e.code === 'Space') this.#spaceDown = false; });
   }
 
   #chunkAt(pixel) {
-    const { x, z } = this.toBlock(pixel);
+    const { x, z } = this.#camera.toBlock(pixel);
     return { cx: Math.floor(x / CHUNK), cz: Math.floor(z / CHUNK) };
   }
 
   #press(pixel, otherButton, shift) {
-    const painting = this.mode !== 'move' && !otherButton && this.#dimension?.plan.regenerate;
-    this.#drag = { start: pixel, last: pixel, painting, box: painting && shift, moved: false };
+    const painting = this.mode !== 'move' && !otherButton && this.#dimension?.ready && this.#dimension.plan.regenerate, box = painting && (shift || this.brush === 'box');
+    this.#drag = { start: pixel, last: pixel, painting, box, moved: false, trail: [] };
+    this.#camera.stop();
     if (!painting) return;
     this.#dimension.plan.begin();
-    if (!shift) this.#stroke(pixel, pixel);
+    if (!box) this.#stroke(pixel, pixel);
   }
 
   #move(pixel) {
@@ -322,14 +261,23 @@ export class WorldMap {
     if (drag) {
       drag.moved ||= Math.hypot(pixel.x - drag.start.x, pixel.y - drag.start.y) > CLICK_SLOP;
       if (drag.painting && !drag.box) this.#stroke(drag.last, pixel);
-      else if (!drag.painting && drag.moved) this.pan(pixel.x - drag.last.x, pixel.y - drag.last.y);
+      else if (!drag.painting && drag.moved) this.#pull(drag, pixel);
       if (drag.painting || drag.moved) drag.last = pixel;
-    } else {
-      this.#canvas.style.cursor = this.#pinAt(pixel) && this.mode === 'move' ? 'pointer' : '';
+    } else if (this.mode === 'move') {
+      const place = this.#signAt(pixel)?.place ?? null;
+      this.#canvas.style.cursor = place ? 'pointer' : '';
+      this.#events.onPointAt(place);
     }
-    const { x, z } = this.toBlock(pixel);
+    const { x, z } = this.#camera.toBlock(pixel);
     this.#events.onPointer({ x: Math.floor(x), z: Math.floor(z) });
     if (this.mode !== 'move') this.draw();
+  }
+
+  #pull(drag, pixel) {
+    this.moved = true;
+    this.#camera.drag(pixel.x - drag.last.x, pixel.y - drag.last.y);
+    drag.trail = [...drag.trail.filter((p) => performance.now() - p.time < 80), { ...pixel, time: performance.now() }];
+    this.#viewChanged();
   }
 
   #release(pixel) {
@@ -340,18 +288,26 @@ export class WorldMap {
       if (drag.box && pixel) this.#paintBox(this.#rectangle(drag));
       this.#dimension.plan.end();
       this.#events.onPaint();
-    } else if (pixel && !drag.moved && this.mode === 'move' && this.#dimension) {
-      const pin = this.#pinAt(pixel), { cx, cz } = this.#chunkAt(pixel);
-      if (pin) this.#events.onPlace(pin.place, pixel);
-      else this.#events.onChunk(cx, cz, pixel);
+    } else if (pixel && drag.moved) {
+      this.#letGo(drag.trail);
+    } else if (pixel && this.mode === 'move' && this.#dimension) {
+      const sign = this.#signAt(pixel), { cx, cz } = this.#chunkAt(pixel), { x, z } = this.#camera.toBlock(pixel);
+      if (sign) this.#events.onPlace(sign.place);
+      else this.#events.onChunk(cx, cz, x, z);
     }
     this.draw();
   }
 
-  #pinAt({ x, y }) { return this.#pins.findLast((p) => Math.hypot(p.x - x, p.y - y) <= p.radius); }
+  /** The map slides on with the speed of the last moments of a drag. */
+  #letGo(trail) {
+    const first = trail[0], last = trail.at(-1), time = last ? last.time - first.time : 0;
+    if (time > 15 && performance.now() - last.time < 40) this.#camera.slide((last.x - first.x) / time, (last.y - first.y) / time);
+  }
+
+  #signAt({ x, y }) { return this.#signs.findLast((s) => x >= s.x - 2 && x <= s.x + s.w + 2 && y >= s.y - 2 && y <= s.y + s.h + 8); }
 
   #brushBox({ cx, cz }) {
-    const reach = (this.brush - 1) / 2;
+    const reach = this.brush === 'box' ? 0 : (this.brush - 1) / 2;
     return { x1: cx - reach, z1: cz - reach, x2: cx + reach, z2: cz + reach };
   }
 
@@ -379,16 +335,7 @@ export class WorldMap {
 }
 
 /** The same square on whole pixels, so neighbours touch without a seam. */
-function snapped(x, y, side) {
-  const ratio = devicePixelRatio, whole = (v) => Math.round(v * ratio) / ratio, left = whole(x), top = whole(y);
+function onWholePixels(x, y, side) {
+  const whole = (v) => Math.round(v * devicePixelRatio) / devicePixelRatio, left = whole(x), top = whole(y);
   return { left, top, width: whole(x + side) - left, height: whole(y + side) - top };
-}
-
-function toPath(lines) {
-  const path = new Path2D();
-  for (const [x1, z1, x2, z2] of lines) {
-    path.moveTo(x1, z1);
-    path.lineTo(x2, z2);
-  }
-  return path;
 }

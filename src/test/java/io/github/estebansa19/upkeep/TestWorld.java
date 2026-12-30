@@ -86,6 +86,22 @@ final class TestWorld {
             return this;
         }
 
+        /** One block, at its place in the chunk; null for none. */
+        TestChunk block(int x, int y, int z, String id) {
+            int at = y << 8 | z << 4 | x;
+            if (id == null) blocks.remove(at); else blocks.put(at, id);
+            return this;
+        }
+
+        /** The highest block of a column. */
+        String top(int x, int z) {
+            String id = "minecraft:air";
+            for (var b : blocks.entrySet()) if ((b.getKey() & 255) == (z << 4 | x)) id = b.getValue();
+            return id;
+        }
+
+        TestChunk withoutStone() { blocks.clear(); return this; }
+
         TestChunk minutes(int m) { minutes = m; return this; }
         TestChunk version(int dataVersion) { version = dataVersion; return this; }
         TestChunk with(String key, Object value) { extra.put(key, value); return this; }
@@ -142,8 +158,9 @@ final class TestWorld {
             for (String id : ids) if (id != null && !names.contains(id)) names.add(id);
             NbtList palette = new NbtList(Nbt.COMPOUND);
             for (String name : names) palette.add(map("Name", name));
-            long[] data = new long[256]; // 4 bits per block
-            for (int i = 0; i < 4096; i++) if (ids[i] != null) data[i >> 4] |= (long) names.indexOf(ids[i]) << (i & 15) * 4;
+            int bits = Math.max(4, 32 - Integer.numberOfLeadingZeros(names.size() - 1)), perLong = 64 / bits;
+            long[] data = new long[(4096 + perLong - 1) / perLong];
+            for (int i = 0; i < 4096; i++) if (ids[i] != null) data[i / perLong] |= (long) names.indexOf(ids[i]) << i % perLong * bits;
             return map("Y", (byte) y, "block_states", map("palette", palette, "data", data));
         }
     }

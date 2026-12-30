@@ -21,7 +21,6 @@ import java.util.Map;
 /** Reads one region once: draws its 512x512 top-down map and collects what each chunk holds. */
 final class RegionScanner {
     static final int TILE = 512;
-    private static final int VOID = 0xFF0B0B12;
     /** Players who spent this long near a structure live there, so its filled chests are theirs. */
     private static final int LIVED_IN_SECONDS = 30 * 60;
 
@@ -206,7 +205,7 @@ final class RegionScanner {
             for (int lx = 0; lx < 16; lx++) {
                 int y = topBlock(c, lx, lz, surface == null ? c.maxY() : Math.min(surface[lz * 16 + lx], c.maxY()));
                 int pixel = (top + lz) * TILE + left + lx;
-                if (y < minY) { argb[pixel] = VOID; continue; }
+                if (y < minY) continue; // nothing there, like between the End islands
                 String id = c.block(lx, y, lz);
                 int rgb = colors.color(id);
                 boolean water = BlockRules.isWaterLike(id);

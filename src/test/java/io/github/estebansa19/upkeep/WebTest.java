@@ -2,6 +2,7 @@ package io.github.estebansa19.upkeep;
 
 import io.github.estebansa19.upkeep.web.Json;
 import io.github.estebansa19.upkeep.web.WebServer;
+import io.github.estebansa19.upkeep.world.RecentWorlds;
 import io.github.estebansa19.upkeep.world.World;
 
 import java.io.BufferedReader;
@@ -113,6 +114,16 @@ final class WebTest {
         same(null, creation.get("error"), "error");
         same(2.0, in(creation, "result").get("keptChunks"), "both places, without a margin");
         check(World.isWorld(w.dir.resolveSibling("Fresh_ start")), "in a folder Windows accepts");
+    }
+
+    static void openedWorldsAreRemembered() throws Exception {
+        World w = world();
+        RecentWorlds recent = new RecentWorlds(Tests.folder().resolve("data/recent.txt"));
+        same(List.of(), recent.list(), "none yet");
+        recent.add(w.dir);
+        recent.add(Tests.folder().resolve("gone"));
+        recent.add(w.dir);
+        same(List.of(w.dir), recent.list(), "once, and without folders that are no worlds");
     }
 
     static void mistakesAreExplained() throws Exception {

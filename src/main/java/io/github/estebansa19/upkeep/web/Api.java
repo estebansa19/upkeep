@@ -16,6 +16,7 @@ import io.github.estebansa19.upkeep.select.Suggestion;
 import io.github.estebansa19.upkeep.web.Request.Bad;
 import io.github.estebansa19.upkeep.world.Dimension;
 import io.github.estebansa19.upkeep.world.World;
+import io.github.estebansa19.upkeep.world.RecentWorlds;
 import io.github.estebansa19.upkeep.world.WorldFinder;
 
 import java.io.IOException;
@@ -45,6 +46,7 @@ final class Api {
 
     private final Path data;
     private final ServerJars servers;
+    private final RecentWorlds recent;
     private volatile OpenWorld open;
     private volatile Task creation, download;
 
@@ -53,6 +55,7 @@ final class Api {
     Api(Path data) {
         this.data = data;
         this.servers = new ServerJars(data);
+        this.recent = new RecentWorlds(data.resolve("recent-worlds.txt"));
         routes.put("GET worlds", r -> worlds());
         routes.put("GET icon", this::icon);
         routes.put("POST open", this::open);
@@ -99,27 +102,33 @@ final class Api {
 
     // ------------------------------------------------------------------ worlds
 
-    private static Object worlds() {
+    /** Worlds in the launcher folders, and others that were opened before. */
+    private Object worlds() {
+        Map<Path, String> where = new LinkedHashMap<>();
+        for (WorldFinder.Found f : WorldFinder.find()) where.put(f.dir(), f.instance() == null ? f.launcher() : f.instance() + ", " + f.launcher());
+        for (Path folder : recent.list()) where.putIfAbsent(folder, String.valueOf(folder.getParent()));
         List<Map<String, Object>> out = new ArrayList<>();
-        for (WorldFinder.Found f : WorldFinder.find()) {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("path", f.dir());
-            m.put("where", f.instance() == null ? f.launcher() : f.instance() + " · " + f.launcher());
-            m.put("icon", Files.exists(f.dir().resolve("icon.png")));
-            try {
-                World w = World.open(f.dir());
-                m.put("name", w.levelName);
-                m.put("version", w.versionName);
-                m.put("lastPlayed", w.lastPlayed);
-            } catch (IOException | RuntimeException e) {
-                m.put("name", f.dir().getFileName());
-                m.put("lastPlayed", 0L);
-                m.put("error", "level.dat is damaged");
-            }
-            out.add(m);
-        }
+        where.forEach((folder, place) -> out.add(listed(folder, place)));
         out.sort(Comparator.comparing(m -> -(long) m.get("lastPlayed")));
         return out;
+    }
+
+    private static Map<String, Object> listed(Path folder, String where) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("path", folder);
+        m.put("where", where);
+        m.put("icon", Files.exists(folder.resolve("icon.png")));
+        try {
+            World w = World.open(folder);
+            m.put("name", w.levelName);
+            m.put("version", w.versionName);
+            m.put("lastPlayed", w.lastPlayed);
+        } catch (IOException | RuntimeException e) {
+            m.put("name", folder.getFileName());
+            m.put("lastPlayed", 0L);
+            m.put("error", "level.dat is damaged");
+        }
+        return m;
     }
 
     private Object icon(Request r) throws IOException {
@@ -135,6 +144,7 @@ final class Api {
         OpenWorld next = new OpenWorld(folder, data);
         if (open != null) open.close();
         open = next;
+        recent.add(next.world.dir);
         return describe(next);
     }
 

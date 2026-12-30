@@ -166,6 +166,7 @@ final class ScanTest {
         TestWorld w = new TestWorld();
         w.chunk(0, 0).blocks(256, "minecraft:water", 61);
         w.chunk(1, 0);
+        w.chunk(2, 0).withoutStone();
         try (WorldScan scan = w.scan()) {
             int[] sizes = { 512, 128, 32 };
             for (int level = 0; level < 3; level++) {
@@ -175,6 +176,7 @@ final class ScanTest {
                 check((water & 255) > (water >> 16 & 255), "water is blue: " + Integer.toHexString(water));
                 same(stone >> 16 & 255, stone >> 8 & 255, "stone is gray");
                 same(0, tile.argb()[sizes[level] - 1] >>> 24, "land that was never generated is transparent");
+                same(0, tile.argb()[sizes[level] / 32 * 2] >>> 24, "and so is a chunk without blocks");
             }
         }
     }

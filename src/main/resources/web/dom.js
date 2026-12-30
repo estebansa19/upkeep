@@ -10,9 +10,17 @@ export function element(tag, attributes = {}, ...children) {
     else if (value === true) e.setAttribute(name, '');
     else if (value !== false && value != null) e.setAttribute(name, value);
   }
-  e.append(...children.filter((c) => c != null && c !== false));
+  append(e, children);
   return e;
 }
+
+/** Shows these children instead of what is there. Leaves out null and false, so conditions can be written in place. */
+export function fill(e, ...children) {
+  e.replaceChildren();
+  append(e, children);
+}
+
+const append = (e, children) => e.append(...children.filter((c) => c != null && c !== false));
 
 const SVG = 'http://www.w3.org/2000/svg';
 
@@ -43,9 +51,10 @@ export const PLACE_ICONS = {
 
 let hiding = null;
 
-export function toast(text) {
-  $('toast').textContent = text;
+/** Says something for a few seconds; undo() adds a button that takes it back. */
+export function toast(text, undo) {
+  $('toast').replaceChildren(text, ...(undo ? [element('button', { onclick: () => { $('toast').hidden = true; undo(); } }, 'Undo')] : []));
   $('toast').hidden = false;
   clearTimeout(hiding);
-  hiding = setTimeout(() => { $('toast').hidden = true; }, 4500);
+  hiding = setTimeout(() => { $('toast').hidden = true; }, undo ? 7000 : 4500);
 }
