@@ -18,6 +18,9 @@ export class Plan {
   /** Whether this is exactly what is suggested. Then new builds are kept too, without asking. */
   automatic = true;
 
+  /** Goes up with every change somebody makes. */
+  changes = 0;
+
   /** onChange gets the keys of the regions that changed. */
   constructor(onChange) { this.#onChange = onChange; }
 
@@ -95,6 +98,7 @@ export class Plan {
   }
 
   #changed(keys) {
+    this.changes++;
     this.automatic = this.keep.equals(this.#suggested);
     this.#onChange([...keys]);
   }

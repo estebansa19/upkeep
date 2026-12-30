@@ -164,17 +164,27 @@ async function readNewRegions(d) {
       return;
     }
     if (!scan.ready) { lookForPlaces(d); return; }
-    if (d.plan.changing) return; // letting go of the mouse leads back here
-    await saver.flush();
-    const plan = await early ?? await get('plan', { dimension: d.key });
-    if (saver.waiting || d.plan.changing) continue; // it doesn't know the latest change
-    d.plan.load(plan);
+    d.plan.load(await newestPlan(d, async () => await early ?? askPlan(d)));
     d.planned = d.ready = true;
     if (d === app.current) {
       showCurrent(performance.now() - d.since > SHOWN);
       if (!map.moved) fitPlaces();
     }
     return;
+  }
+}
+
+const askPlan = (d) => get('plan', { dimension: d.key });
+
+/** What `ask` answers. When somebody changed something meanwhile, that answer is outdated, and the program is asked again. */
+async function newestPlan(d, ask) {
+  while (true) {
+    while (d.plan.changing) await new Promise((done) => setTimeout(done, 50));
+    const { changes } = d.plan;
+    await saver.flush();
+    const plan = await ask();
+    if (d.plan.changes === changes && !d.plan.changing) return plan;
+    ask = () => askPlan(d);
   }
 }
 
@@ -269,8 +279,7 @@ async function keepIssues(issues) {
 /** Takes over a selection the program answered. What was kept until now is one undo away. */
 async function replacePlan(route, body, said) {
   const d = app.current;
-  await saver.flush();
-  d.plan.load(await post(route, { dimension: d.key, ...body }), { undoable: true });
+  d.plan.load(await newestPlan(d, () => post(route, { dimension: d.key, ...body })), { undoable: true });
   showCurrent();
   check();
   toast(said, d.plan.canUndo ? undo : null);
