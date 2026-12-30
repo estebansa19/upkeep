@@ -1,88 +1,108 @@
 package io.github.estebansa19.upkeep;
 
-import io.github.estebansa19.upkeep.ui.ControlWindow;
+import io.github.estebansa19.upkeep.web.Json;
 import io.github.estebansa19.upkeep.web.WebServer;
 
-import java.awt.Desktop;
-import java.awt.GraphicsEnvironment;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.Locale;
+import java.time.Duration;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-/**
- * Starts the local web UI: {@code Upkeep.exe} or {@code java -jar upkeep.jar [world folder] [--port N] [--no-browser]
- * [--no-window] [--data-dir DIR]}. A second start just opens the browser at the one already running.
- */
+/** Starts Upkeep and shows its window. A second start shows another window of the one already running. */
 public final class Main {
     public static final String VERSION = Main.class.getPackage().getImplementationVersion() != null
         ? Main.class.getPackage().getImplementationVersion() : "dev";
 
+    private static final String USAGE = """
+        Usage: java -jar upkeep.jar [world folder] [options]
+          --no-window     only serve the page and keep running until Ctrl+C
+          --port N        port of the page (default 8765)
+          --data-dir DIR  where choices and the map cache are stored (default ~/Upkeep)
+          --version       print the version""";
+    /** How long the page may be gone before Upkeep quits: a reload takes less. */
+    private static final Duration PAGE_GONE = Duration.ofSeconds(8);
+    private static final Duration FIRST_PAGE = Duration.ofMinutes(2);
+
     private Main() {}
 
+    record Options(Path world, int port, boolean window, Path data) {}
+
     public static void main(String[] args) throws Exception {
-        int port = 8765;
-        boolean browser = true, window = !GraphicsEnvironment.isHeadless();
-        Path dataRoot = Project.defaultDataRoot();
-        Path world = null;
-        for (int i = 0; i < args.length; i++) {
-            switch (args[i]) {
-                case "--port": port = Integer.parseInt(args[++i]); break;
-                case "--no-browser": browser = false; break;
-                case "--no-window": window = false; break;
-                case "--data-dir": dataRoot = Path.of(args[++i]); break;
-                case "--version": System.out.println("Upkeep " + VERSION); return;
-                case "-h": case "--help":
-                    System.out.println("Upkeep " + VERSION + "\n\nUsage: java -jar upkeep.jar [world folder] [options]\n"
-                        + "  --port N        port for the local web page (default 8765)\n"
-                        + "  --no-browser    do not open the browser automatically\n"
-                        + "  --no-window     no control window (stop with Ctrl+C)\n"
-                        + "  --data-dir DIR  where selections and map cache are stored (default ~/Upkeep)\n");
-                    return;
-                default: world = Path.of(args[i]);
-            }
-        }
-        String running = findRunning(port);
-        if (running != null) {
-            System.out.println("Upkeep is already running at " + running);
-            if (browser) openBrowser(running);
+        if (args.length == 1 && args[0].equals("--version")) { System.out.println("Upkeep " + VERSION); return; }
+        Options options;
+        try {
+            options = parse(args);
+        } catch (IllegalArgumentException e) {
+            System.out.println((e.getMessage() == null ? "" : e.getMessage() + "\n") + "Upkeep " + VERSION + "\n" + USAGE);
+            System.exit(e.getMessage() == null ? 0 : 2);
             return;
         }
-        WebServer server = new WebServer(dataRoot);
-        try {
-            server.start(port);
-        } catch (IOException e) {
-            if (window) ControlWindow.error("Upkeep could not start its local page:\n" + e.getMessage());
-            throw e;
+        String url = options.window() ? findRunning(options.port()) : null;
+        WebServer server = null;
+        if (url == null) {
+            server = new WebServer(options.data());
+            server.start(options.port());
+            url = server.url();
         }
-        if (world != null) {
-            try { server.openWorld(world); } catch (IOException e) { System.out.println("Could not open " + world + ": " + e.getMessage()); }
-        }
-        String url = server.url();
+        if (options.world() != null) openWorld(url, options.world().toAbsolutePath().normalize());
         System.out.println("Upkeep " + VERSION + " is running at " + url);
-        System.out.println("Your selections and map cache: " + dataRoot.toAbsolutePath());
-        if (window) ControlWindow.show(url, () -> openBrowser(url), server::busy);
-        else System.out.println("Keep this window open while you use the page. Close it (Ctrl+C) to stop.");
-        if (browser) openBrowser(url);
-        Thread.currentThread().join();
+        if (options.window()) AppWindow.open(url);
+        if (server == null) return;
+        if (options.window()) waitUntilUnused(server);
+        else Thread.currentThread().join();
+        System.exit(0);
+    }
+
+    /** Throws IllegalArgumentException: with a message when something is wrong, without one for --help. */
+    static Options parse(String... args) {
+        Path world = null, data = Path.of(System.getProperty("user.home"), "Upkeep");
+        int port = 8765;
+        boolean window = true;
+        for (int i = 0; i < args.length; i++) {
+            String next = i + 1 < args.length ? args[i + 1] : null;
+            switch (args[i]) {
+                case "-h", "--help" -> throw new IllegalArgumentException();
+                case "--no-window", "--no-browser" -> window = false;
+                case "--port" -> {
+                    if (next == null || !next.matches("\\d{1,5}") || Integer.parseInt(next) > 65_000) throw new IllegalArgumentException("--port needs a number up to 65000");
+                    port = Integer.parseInt(next);
+                    i++;
+                }
+                case "--data-dir" -> {
+                    if (next == null) throw new IllegalArgumentException("--data-dir needs a folder");
+                    data = Path.of(next);
+                    i++;
+                }
+                default -> {
+                    if (args[i].startsWith("--")) throw new IllegalArgumentException("Unknown option " + args[i]);
+                    world = Path.of(args[i]);
+                }
+            }
+        }
+        return new Options(world, port, window, data);
+    }
+
+    /** Returns once no page has been open for a while and nothing is being written. */
+    private static void waitUntilUnused(WebServer server) throws InterruptedException {
+        long quitAt = System.nanoTime() + FIRST_PAGE.toNanos();
+        while (System.nanoTime() < quitAt) {
+            if (server.inUse()) quitAt = System.nanoTime() + PAGE_GONE.toNanos();
+            Thread.sleep(500);
+        }
     }
 
     /** The address of an Upkeep already running on one of the ports this one would try, or null. */
     static String findRunning(int port) {
         for (int p = port; p <= port + 3; p++) {
-            String base = "http://127.0.0.1:" + p;
+            String url = "http://127.0.0.1:" + p + "/";
             try {
-                HttpURLConnection c = (HttpURLConnection) URI.create(base + WebServer.PING).toURL().openConnection(Proxy.NO_PROXY);
-                c.setConnectTimeout(500);
-                c.setReadTimeout(2000);
-                if (c.getResponseCode() != 200) continue;
-                try (InputStream in = c.getInputStream()) {
-                    if (new String(in.readNBytes(64), StandardCharsets.UTF_8).equals(WebServer.PING_REPLY)) return base + "/";
-                }
+                if (send(url + WebServer.PING.substring(1), null, null).equals(WebServer.PING_REPLY)) return url;
             } catch (IOException ignored) {
                 // nothing (or something else) on that port
             }
@@ -90,18 +110,30 @@ public final class Main {
         return null;
     }
 
-    private static void openBrowser(String url) {
+    private static void openWorld(String url, Path world) {
         try {
-            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-                Desktop.getDesktop().browse(URI.create(url));
-                return;
-            }
-        } catch (Exception ignored) {
-            // fall through to the platform command
+            Matcher token = Pattern.compile("name=\"upkeep-token\" content=\"([^\"]+)\"").matcher(send(url, null, null));
+            if (token.find()) send(url + "api/open", token.group(1), Json.write(Map.of("path", world)));
+        } catch (IOException e) {
+            System.out.println("Could not open " + world + ": " + e.getMessage());
         }
-        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        String[] cmd = os.contains("win") ? new String[] { "rundll32", "url.dll,FileProtocolHandler", url }
-            : os.contains("mac") ? new String[] { "open", url } : new String[] { "xdg-open", url };
-        try { new ProcessBuilder(cmd).start(); } catch (Exception e) { System.out.println("Open this address in your browser: " + url); }
+    }
+
+    /** GET, or POST when there is a body. Throws when the answer isn't a success. */
+    private static String send(String url, String token, String body) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) URI.create(url).toURL().openConnection(Proxy.NO_PROXY);
+        c.setConnectTimeout(500);
+        c.setReadTimeout(body == null ? 2_000 : 60_000);
+        if (body != null) {
+            c.setDoOutput(true);
+            c.setRequestProperty("X-Upkeep-Token", token);
+            c.getOutputStream().write(body.getBytes(StandardCharsets.UTF_8));
+        }
+        boolean ok = c.getResponseCode() == 200;
+        try (var in = ok ? c.getInputStream() : c.getErrorStream()) {
+            String answer = in == null ? "" : new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            if (!ok) throw new IOException(answer.startsWith("{") ? String.valueOf(Json.object(answer).get("error")) : "HTTP " + c.getResponseCode());
+            return answer;
+        }
     }
 }

@@ -1,5 +1,7 @@
 package io.github.estebansa19.upkeep.region;
 
+import io.github.estebansa19.upkeep.job.Moves;
+
 import java.io.*;
 import java.nio.file.*;
 import java.util.List;
@@ -10,6 +12,18 @@ public final class RegionWriter {
 
     /** One chunk to write: index 0..1023 in the region, stored form, original timestamp. */
     public record Entry(int index, RegionFile.RawChunk chunk, int timestamp) {}
+
+    /** Replaces a region file, or deletes it when {@code entries} is empty. */
+    public static void replace(Path file, int rx, int rz, List<Entry> entries) throws IOException {
+        if (entries.isEmpty()) { Files.delete(file); return; }
+        for (Entry e : entries) // an external chunk may fit in the region now; write() makes the files that are still needed
+            Files.deleteIfExists(external(file, rx * 32 + (e.index() & 31), rz * 32 + (e.index() >> 5)));
+        Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+        write(tmp, rx, rz, entries);
+        Moves.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static Path external(Path region, int cx, int cz) { return region.resolveSibling("c." + cx + "." + cz + ".mcc"); }
 
     /**
      * Writes {@code entries} to {@code out}. Chunks too large for 255 sectors (or already external)
@@ -26,11 +40,10 @@ public final class RegionWriter {
             ByteArrayOutputStream one = new ByteArrayOutputStream();
             DataOutputStream d = new DataOutputStream(one);
             if (external) {
-                Files.write(out.resolveSibling("c." + cx + "." + cz + ".mcc"), c.data());
+                Files.write(external(out, cx, cz), c.data());
                 d.writeInt(1);
                 d.writeByte(c.compression() | RegionFile.EXTERNAL_FLAG);
             } else {
-                Files.deleteIfExists(out.resolveSibling("c." + cx + "." + cz + ".mcc")); // the chunk was external before (re-written smaller)
                 d.writeInt(c.data().length + 1);
                 d.writeByte(c.compression());
                 d.write(c.data());

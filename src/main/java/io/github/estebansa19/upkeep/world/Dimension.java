@@ -13,17 +13,15 @@ public final class Dimension {
 
     public final String id;      // "minecraft:overworld"
     public final Path dir;       // folder that holds region/ entities/ poi/
-    public final String relPath; // dir relative to the world folder ("" for the legacy overworld)
 
-    Dimension(String id, Path dir, String relPath) {
+    Dimension(String id, Path dir) {
         this.id = id;
         this.dir = dir;
-        this.relPath = relPath;
     }
 
     /** Short name used in file names and URLs: "overworld", "the_nether", or "ns_name" for others. */
     public String key() {
-        return id.startsWith("minecraft:") ? id.substring(10) : id.replace(':', '_').replace('/', '_');
+        return (id.startsWith("minecraft:") ? id.substring(10) : id).replace(':', '_').replace('/', '_');
     }
 
     public String label() {

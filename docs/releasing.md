@@ -14,16 +14,16 @@
    everything on Windows with Eclipse Temurin 25, packages the Windows app with `jpackage`, and creates a **draft**
    release with:
    - `Upkeep-<version>-windows-x64.zip`: the app folder (`Upkeep.exe`, `app\`, `runtime\`). The runtime is a small Java
-     made by `jlink` with only the modules Upkeep uses (`java.base`, `java.desktop`, `java.net.http`, `jdk.httpserver`, plus `jdk.crypto.ec` when built with JDK 21).
+     made by `jlink` with only the modules Upkeep uses (`java.base`, `java.net.http`, `jdk.httpserver`).
    - `upkeep-<version>.jar`: for macOS and Linux (Java 21+).
    - `SHA256SUMS.txt`.
 4. Open the draft on GitHub, check the notes and files, then publish it.
 
-Every push also runs the [build workflow](../.github/workflows/build.yml): tests on Linux with Java 21, and the Windows
-app with Java 25 (downloadable from the run's artifacts).
+Every push also runs the [build workflow](../.github/workflows/build.yml): tests on Linux with Java 21, and tests
+and the Windows app with Java 25, which is then unpacked and started (downloadable from the run's artifacts).
 
 `Upkeep.exe` carries the product name, version, vendor and description that `jpackage` writes into it (SignPath requires
-them). Its icon is drawn by `ui/AppIcon.java` at build time, the same drawing as `favicon.svg`.
+them). Its icon is `packaging/upkeep.ico`, the same drawing as `favicon.svg`.
 
 ## Code signing (SignPath Foundation)
 

@@ -1,5 +1,7 @@
 package io.github.estebansa19.upkeep.game;
 
+import io.github.estebansa19.upkeep.job.Job;
+
 import java.io.*;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -9,7 +11,6 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -24,14 +25,15 @@ public final class ServerUpgrade {
     private static final Pattern PROGRESS = Pattern.compile("(\\d+)% completed \\((\\d+) / (\\d+) chunks\\)");
     private static final long SILENCE_LIMIT_NANOS = TimeUnit.MINUTES.toNanos(15);
 
-    /** {@code progress} receives (chunks done, chunks total) while the upgrade runs. */
-    public static void run(ServerJars.Ready server, Path world, Consumer<long[]> progress) throws IOException, InterruptedException {
+    /** {@code settings}: server.properties the world needs to stay as it is (difficulty, game mode). Cancelling stops the server. */
+    public static void run(ServerJars.Ready server, Path world, Map<String, String> settings, Job job) throws IOException, InterruptedException {
         world = world.toAbsolutePath().normalize();
         if (!Files.isRegularFile(world.resolve("level.dat"))) throw new IOException("No level.dat in " + world);
-        Files.writeString(server.dir().resolve("server.properties"), String.join("\n",
-            "# written by Upkeep for a one-off world upgrade",
+        List<String> properties = new ArrayList<>(List.of("# written by Upkeep for a one-off world upgrade",
             "server-ip=127.0.0.1", "online-mode=false", "enable-status=false", "enable-query=false", "enable-rcon=false",
-            "max-players=1", "view-distance=2", "simulation-distance=2", "spawn-protection=0", ""), StandardCharsets.UTF_8);
+            "max-players=1", "view-distance=2", "simulation-distance=2", "spawn-protection=0"));
+        settings.forEach((k, v) -> properties.add(k + "=" + v));
+        Files.write(server.dir().resolve("server.properties"), properties, StandardCharsets.UTF_8);
 
         List<String> cmd = List.of(server.java().toString(), "-jar", "server.jar", "--nogui", "--forceUpgrade", "--recreateRegionFiles",
             "--universe", world.getParent().toString(), "--world", world.getFileName().toString(), "--port", String.valueOf(freePort()));
@@ -58,11 +60,12 @@ public final class ServerUpgrade {
         try (BufferedReader in = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8));
              Writer console = new OutputStreamWriter(proc.getOutputStream(), StandardCharsets.UTF_8)) {
             for (String line; (line = in.readLine()) != null; ) {
+                job.checkCancelled();
                 lastOutput.set(System.nanoTime());
                 if (tail.size() == 30) tail.removeFirst();
                 tail.addLast(line);
                 Matcher m = PROGRESS.matcher(line);
-                if (m.find()) progress.accept(new long[] { Long.parseLong(m.group(2)), Long.parseLong(m.group(3)) });
+                if (m.find()) job.progress(Long.parseLong(m.group(2)), Long.parseLong(m.group(3)));
                 if (line.contains("World optimization finished")) upgraded = true;
                 if (line.contains("You need to agree to the EULA")) problem = "The Minecraft EULA has not been accepted";
                 if (line.contains("No existing world data, creating new world")) { // wrong folder: never let it build a new world
@@ -81,6 +84,9 @@ public final class ServerUpgrade {
                     watchdog.start();
                 }
             }
+        } catch (IOException | RuntimeException e) {
+            proc.destroyForcibly();
+            throw e;
         } finally {
             if (!proc.waitFor(2, TimeUnit.MINUTES)) { proc.destroyForcibly(); proc.waitFor(30, TimeUnit.SECONDS); }
             silence.interrupt();

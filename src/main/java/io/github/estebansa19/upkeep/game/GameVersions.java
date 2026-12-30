@@ -17,10 +17,7 @@ public final class GameVersions {
     /** Old-chunk markers we measured, for when that version's game files are not installed. */
     private static final Map<String, Integer> KNOWN_MARKERS = Map.of("26.1.2", 4295, "26.3", 4997);
 
-    public record Installed(String id, int dataVersion, Path clientJar) {}
-
-    /** {@code dataVersion}: chunks saved before it get the old-chunk mark when this version loads them. */
-    public record Marker(int dataVersion, String source) {}
+    public record Installed(String id, int dataVersion, Path jar) {}
 
     private static final Map<Path, Installed> jarInfo = new HashMap<>();
 
@@ -84,23 +81,25 @@ public final class GameVersions {
         return null;
     }
 
-    /** The marker of {@code version}: read from its installed game files, else from the measured table, else null. */
-    public static Marker blendingMarker(String version) {
+    /**
+     * The DataVersion before which {@code version} marks chunks as old when it loads them: read from its installed game files,
+     * or else from the measured table; null when unknown.
+     */
+    public static Integer blendingMarker(String version) {
         Installed i = find(version);
         if (i != null) {
-            try (ZipFile z = new ZipFile(i.clientJar().toFile())) {
+            try (ZipFile z = new ZipFile(i.jar().toFile())) {
                 ZipEntry e = z.getEntry("net/minecraft/util/datafix/DataFixers.class");
                 if (e != null) {
                     Integer v;
                     try (InputStream in = z.getInputStream(e)) { v = intConstant(in.readAllBytes(), "BLENDING_VERSION"); }
-                    if (v != null) return new Marker(v, "game files");
+                    if (v != null) return v;
                 }
             } catch (IOException ignored) {
                 // fall back to the table
             }
         }
-        Integer known = KNOWN_MARKERS.get(version);
-        return known == null ? null : new Marker(known, "built-in table");
+        return KNOWN_MARKERS.get(version);
     }
 
     /** Minecraft version of the launcher instance the world lives in (Prism/MultiMC/PolyMC, CurseForge), or null. */

@@ -4,7 +4,9 @@ import io.github.estebansa19.upkeep.nbt.Nbt;
 
 import java.io.*;
 import java.nio.file.*;
+import java.util.List;
 import java.util.Map;
+import java.util.zip.DeflaterOutputStream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.InflaterInputStream;
 
@@ -48,16 +50,23 @@ public final class RegionFile implements Closeable {
         try { return new int[] { Integer.parseInt(p[1]), Integer.parseInt(p[2]) }; } catch (NumberFormatException e) { return null; }
     }
 
-    public Path path() { return path; }
+    /** The region files in a folder; none when the folder doesn't exist. */
+    public static List<Path> list(Path folder) throws IOException {
+        if (!Files.isDirectory(folder)) return List.of();
+        try (var files = Files.list(folder)) { return files.filter(f -> coords(f.getFileName().toString()) != null).sorted().toList(); }
+    }
+
     public int rx() { return rx; }
     public int rz() { return rz; }
-
-    /** Index 0..1023 of a chunk inside its region. */
-    public static int index(int cx, int cz) { return (cx & 31) | ((cz & 31) << 5); }
+    public int cx(int idx) { return rx * 32 + (idx & 31); }
+    public int cz(int idx) { return rz * 32 + (idx >> 5); }
 
     public boolean has(int idx) { return file != null && (locations[idx] >>> 8) >= 2 && (locations[idx] & 0xff) > 0; }
 
     public int timestamp(int idx) { return timestamps[idx]; }
+
+    /** Disk space the chunk takes (its sectors; an oversized chunk's external file is not counted). */
+    public int kilobytes(int idx) { return (locations[idx] & 0xff) * (SECTOR / 1024); }
 
     public int chunkCount() { int n = 0; for (int i = 0; i < 1024; i++) if (has(i)) n++; return n; }
 
@@ -70,7 +79,7 @@ public final class RegionFile implements Closeable {
         file.seek(off);
         int len = file.readInt();
         int comp = file.readUnsignedByte();
-        int cx = rx * 32 + (idx & 31), cz = rz * 32 + (idx >> 5);
+        int cx = cx(idx), cz = cz(idx);
         if ((comp & EXTERNAL_FLAG) != 0) {
             Path ext = path.resolveSibling("c." + cx + "." + cz + ".mcc");
             if (!Files.exists(ext)) throw new IOException("missing external chunk file " + ext.getFileName());
@@ -96,6 +105,12 @@ public final class RegionFile implements Closeable {
             case LZ4: return Lz4.decodeBlockStream(r.data());
             default: throw new IOException("unsupported chunk compression " + r.compression());
         }
+    }
+
+    public static RawChunk compress(Map<String, Object> chunk) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (DeflaterOutputStream z = new DeflaterOutputStream(out)) { z.write(Nbt.write(chunk)); }
+        return new RawChunk(ZLIB, out.toByteArray(), false);
     }
 
     @Override

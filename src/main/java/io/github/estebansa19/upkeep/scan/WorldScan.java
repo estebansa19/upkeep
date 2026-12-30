@@ -1,237 +1,266 @@
 package io.github.estebansa19.upkeep.scan;
 
+import io.github.estebansa19.upkeep.job.Moves;
 import io.github.estebansa19.upkeep.render.BlockColors;
+import io.github.estebansa19.upkeep.render.Png;
+import io.github.estebansa19.upkeep.select.ChunkSet;
 import io.github.estebansa19.upkeep.world.Dimension;
 import io.github.estebansa19.upkeep.world.World;
 
-import javax.imageio.ImageIO;
-import java.awt.Image;
-import java.awt.RenderingHints;
-import java.awt.image.BufferedImage;
-import java.io.*;
-import java.nio.file.*;
-import java.util.*;
-import java.util.concurrent.*;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.Closeable;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Scans a world region by region (in the background and on demand), caching tiles and facts on disk,
- * and derives the world-wide "keep" suggestions (players, spawn, End island, structures farms need).
- */
+/** Reads a world region by region, in parallel, and keeps map tiles and facts in a cache on disk. */
 public final class WorldScan implements Closeable {
-    public static final int[] LOD_SIZE = { 512, 128, 32 };
-    private static final Set<String> FARM_STRUCTURES = Set.of("minecraft:fortress", "minecraft:monument", "minecraft:swamp_hut",
-        "minecraft:pillager_outpost");
+    public static final int[] TILE_SIZES = { RegionScanner.TILE, 128, 32 };
+
+    /** {@code round} changes when a dimension is read again: what was fetched before is outdated then. */
+    public record Progress(int round, int done, int total, boolean ready) {}
+
+    /** One pass over a dimension. {@code facts} completes when its last region is read. */
+    private static final class Pass {
+        final List<RegionData> finished = Collections.synchronizedList(new ArrayList<>());
+        final CompletableFuture<DimensionFacts> facts = new CompletableFuture<>();
+        final StructureIndex structures;
+        final int round;
+        volatile int total;
+
+        Pass(Dimension d, int round) {
+            this.structures = new StructureIndex(d);
+            this.round = round;
+        }
+    }
 
     public final World world;
-    public final Path cacheDir;
-    public final BlockColors colors;
+    private final Path cacheDir;
+    private final BlockColors colors;
     private final ExecutorService pool;
     private final Map<String, RegionData> memory = new ConcurrentHashMap<>();
-    private final Map<String, CompletableFuture<RegionData>> inflight = new ConcurrentHashMap<>();
-    private final Map<String, StructureIndex> structures = new ConcurrentHashMap<>();
-    private final Map<String, int[]> progress = new ConcurrentHashMap<>();         // dim key -> {done, total}
-    private final Map<String, Map<Long, Integer>> global = new ConcurrentHashMap<>();
-    private final Map<String, List<String>> globalNotes = new ConcurrentHashMap<>();
+    private final Map<String, Pass> passes = new ConcurrentHashMap<>();
+    private final Map<String, CompletableFuture<RegionData>> beingRead = new ConcurrentHashMap<>();
+    private final AtomicInteger rounds = new AtomicInteger();
 
     public WorldScan(World world, Path cacheDir, BlockColors colors) {
         this.world = world;
         this.cacheDir = cacheDir;
         this.colors = colors;
-        int threads = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
         AtomicInteger n = new AtomicInteger();
-        this.pool = Executors.newFixedThreadPool(threads, r -> {
-            Thread t = new Thread(r, "scan-" + n.incrementAndGet());
+        this.pool = Executors.newFixedThreadPool(Math.max(1, Runtime.getRuntime().availableProcessors() - 1), task -> {
+            Thread t = new Thread(task, "scan-" + n.incrementAndGet());
             t.setDaemon(true);
             return t;
         });
     }
 
-    public static long key(int cx, int cz) { return ((long) cx << 32) ^ (cz & 0xffffffffL); }
-    public static int keyX(long k) { return (int) (k >> 32); }
-    public static int keyZ(long k) { return (int) k; }
+    /** Starts reading every dimension. */
+    public void start() { for (Dimension d : world.dimensions) pass(d); }
 
-    /** Starts scanning every region of every dimension (nearest to 0,0 first). */
-    public void scanAll() {
+    /** Reads everything again if files changed since the last pass (unchanged regions come from memory). True when it did. */
+    public synchronized boolean refresh() throws IOException {
+        boolean changed = false;
         for (Dimension d : world.dimensions) {
-            List<int[]> regions;
-            try { regions = d.regions(); } catch (IOException e) { regions = List.of(); }
-            regions.sort(Comparator.comparingInt(r -> r[0] * r[0] + r[1] * r[1]));
-            int[] p = new int[] { 0, regions.size() };
-            progress.put(d.key(), p);
-            if (regions.isEmpty()) { finishDimension(d); continue; }
-            AtomicInteger left = new AtomicInteger(regions.size());
-            for (int[] r : regions)
-                pool.submit(() -> {
-                    try { region(d, r[0], r[1]); } catch (Exception ignored) { /* reported per region */ }
-                    synchronized (p) { p[0]++; }
-                    if (left.decrementAndGet() == 0) finishDimension(d);
-                });
+            Pass pass = passes.get(d.key());
+            if (pass == null || !pass.facts.isDone()) continue;
+            if (isCurrent(d)) continue;
+            passes.remove(d.key());
+            pass(d);
+            changed = true;
+        }
+        return changed;
+    }
+
+    private boolean isCurrent(Dimension d) throws IOException {
+        List<int[]> now = d.regions();
+        if (now.size() != passes.get(d.key()).total) return false;
+        for (int[] r : now) {
+            RegionData known = memory.get(memoryKey(d, r[0], r[1]));
+            if (known == null || known.stamp != stamp(d, r[0], r[1])) return false;
+        }
+        return true;
+    }
+
+    private Pass pass(Dimension d) {
+        Pass fresh = new Pass(d, rounds.incrementAndGet()), running = passes.putIfAbsent(d.key(), fresh);
+        if (running != null) return running;
+        List<int[]> regions;
+        try {
+            regions = d.regions();
+        } catch (IOException e) {
+            fresh.facts.completeExceptionally(e);
+            return fresh;
+        }
+        regions.sort(Comparator.comparingLong(r -> (long) r[0] * r[0] + (long) r[1] * r[1])); // the middle of the world first
+        fresh.total = regions.size();
+        AtomicInteger left = new AtomicInteger(regions.size());
+        Runnable complete = () -> {
+            try {
+                fresh.facts.complete(new DimensionFacts(d, List.copyOf(fresh.finished), world.landmarks()));
+            } catch (RuntimeException e) {
+                fresh.facts.completeExceptionally(e);
+            }
+        };
+        if (regions.isEmpty()) complete.run();
+        for (int[] r : regions)
+            pool.submit(() -> {
+                try {
+                    fresh.finished.add(region(d, r[0], r[1]));
+                } catch (IOException | RuntimeException e) {
+                    fresh.finished.add(unreadable(d, r[0], r[1]));
+                }
+                if (left.decrementAndGet() == 0) complete.run();
+            });
+        return fresh;
+    }
+
+    /** A region file that can't be opened at all: every chunk it may hold counts as damaged. */
+    private static RegionData unreadable(Dimension d, int rx, int rz) {
+        RegionData data = new RegionData(rx, rz);
+        java.util.Arrays.fill(data.state, RegionData.DAMAGED);
+        return data;
+    }
+
+    public Progress progress(Dimension d) {
+        Pass pass = pass(d);
+        return new Progress(pass.round, pass.finished.size(), pass.total, pass.facts.isDone());
+    }
+
+    /** The regions read so far, in the order they finished, skipping the first {@code from}. */
+    public List<RegionData> finishedSince(Dimension d, int from) {
+        List<RegionData> finished = pass(d).finished;
+        synchronized (finished) { return List.copyOf(finished.subList(Math.min(from, finished.size()), finished.size())); }
+    }
+
+    /** Everything about a dimension. Waits until all of it has been read. */
+    public DimensionFacts facts(Dimension d) throws IOException {
+        try {
+            return pass(d).facts.join();
+        } catch (CompletionException e) {
+            throw new IOException("Could not read " + d.label() + ": " + e.getCause().getMessage(), e);
         }
     }
 
-    public Map<String, int[]> progress() { return progress; }
-
-    public boolean dimensionDone(Dimension d) { return global.containsKey(d.key()); }
+    // ------------------------------------------------------------------ one region
 
     /** Facts for one region, from memory, the disk cache, or a fresh scan. */
-    public RegionData region(Dimension d, int rx, int rz) throws IOException {
-        String k = d.key() + "/" + rx + "/" + rz;
+    private RegionData region(Dimension d, int rx, int rz) throws IOException {
+        String key = memoryKey(d, rx, rz);
         long stamp = stamp(d, rx, rz);
-        RegionData m = memory.get(k);
-        if (m != null && m.stamp == stamp) return m;
-        CompletableFuture<RegionData> mine = new CompletableFuture<>();
-        CompletableFuture<RegionData> f = inflight.putIfAbsent(k, mine);
-        if (f != null) {
-            try { return f.get(); } catch (InterruptedException | ExecutionException e) { throw new IOException(e.getCause()); }
+        RegionData known = memory.get(key);
+        if (known != null && known.stamp == stamp) return known;
+        CompletableFuture<RegionData> mine = new CompletableFuture<>(), other = beingRead.putIfAbsent(key, mine);
+        if (other != null) {
+            try { return other.join(); } catch (CompletionException e) { throw new IOException(e.getCause()); }
         }
         try {
-            RegionData r = loadCached(d, rx, rz, stamp);
-            if (r == null) r = scanAndCache(d, rx, rz, stamp);
-            memory.put(k, r);
-            mine.complete(r);
-            return r;
+            RegionData data = loadCached(d, rx, rz, stamp);
+            if (data == null) data = scanAndCache(d, rx, rz, stamp);
+            memory.put(key, data);
+            mine.complete(data);
+            return data;
         } catch (IOException | RuntimeException e) {
             mine.completeExceptionally(e);
             throw e;
         } finally {
-            inflight.remove(k);
+            beingRead.remove(key);
         }
     }
 
-    /** PNG tile for a region at level of detail 0 (512 px), 1 (128 px) or 2 (32 px). */
-    public Path tile(Dimension d, int rx, int rz, int lod) throws IOException {
+    /** The region's map as a PNG file: level 0 is 512 px, 1 is 128 px, 2 is 32 px. */
+    public Path tile(Dimension d, int rx, int rz, int level) throws IOException {
         region(d, rx, rz);
-        return tilePath(d, rx, rz, lod);
+        return tilePath(d, rx, rz, level);
     }
 
-    private Path dir(Dimension d) { return cacheDir.resolve(d.key()); }
-    private Path tilePath(Dimension d, int rx, int rz, int lod) { return dir(d).resolve("r." + rx + "." + rz + "." + lod + ".png"); }
+    private static String memoryKey(Dimension d, int rx, int rz) { return d.key() + "/" + rx + "/" + rz; }
 
+    private Path cached(Dimension d, int rx, int rz, String suffix) { return cacheDir.resolve(d.key()).resolve("r." + rx + "." + rz + suffix); }
+
+    private Path tilePath(Dimension d, int rx, int rz, int level) { return cached(d, rx, rz, "." + level + ".png"); }
+
+    /** Changes whenever the region's files, the map colors or the cache format do. */
     private long stamp(Dimension d, int rx, int rz) throws IOException {
         long h = RegionData.FORMAT * 31L + colors.source.hashCode();
         for (String kind : Dimension.KINDS) {
             Path p = d.regionPath(kind, rx, rz);
-            if (Files.exists(p)) h = h * 1_000_003L + Files.size(p) * 31 + Files.getLastModifiedTime(p).toMillis();
-            else h = h * 1_000_003L + 7;
+            h = h * 1_000_003L + (Files.exists(p) ? Files.size(p) * 31 + Files.getLastModifiedTime(p).toMillis() : 7);
         }
         return h;
     }
 
     private RegionData loadCached(Dimension d, int rx, int rz, long stamp) {
-        Path f = dir(d).resolve("r." + rx + "." + rz + ".dat");
-        if (!Files.exists(f) || !Files.exists(tilePath(d, rx, rz, 2))) return null;
-        try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(f)))) {
-            RegionData r = RegionData.read(in);
-            return r != null && r.stamp == stamp ? r : null;
+        Path file = cached(d, rx, rz, ".dat");
+        if (!Files.exists(file) || !Files.exists(tilePath(d, rx, rz, 0))) return null;
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
+            RegionData data = RegionData.read(in);
+            return data != null && data.stamp == stamp ? data : null;
         } catch (IOException e) {
-            return null;
+            return null; // damaged cache: read the region again
         }
     }
 
     private RegionData scanAndCache(Dimension d, int rx, int rz, long stamp) throws IOException {
-        StructureIndex si = structures.computeIfAbsent(d.key(), x -> new StructureIndex(d));
-        RegionScanner.Result res = RegionScanner.scan(d, rx, rz, colors, si);
-        RegionData r = res.data();
-        r.stamp = stamp;
-        Files.createDirectories(dir(d));
-        BufferedImage img = new BufferedImage(512, 512, BufferedImage.TYPE_INT_ARGB);
-        img.setRGB(0, 0, 512, 512, res.argb(), 0, 512);
-        for (int lod = 0; lod < LOD_SIZE.length; lod++) {
-            BufferedImage out = lod == 0 ? img : scale(img, LOD_SIZE[lod]);
-            Path tmp = tilePath(d, rx, rz, lod).resolveSibling("tmp-" + Thread.currentThread().threadId() + "-" + lod + ".png");
-            ImageIO.write(out, "png", tmp.toFile());
-            Files.move(tmp, tilePath(d, rx, rz, lod), StandardCopyOption.REPLACE_EXISTING);
+        RegionScanner.Result result = RegionScanner.scan(d, rx, rz, colors, pass(d).structures);
+        RegionData data = result.data();
+        data.stamp = stamp;
+        Files.createDirectories(cacheDir.resolve(d.key()));
+        int[] argb = result.argb();
+        int size = RegionScanner.TILE;
+        for (int level = 0; level < TILE_SIZES.length; level++) {
+            while (size > TILE_SIZES[level]) { argb = halved(argb, size); size /= 2; }
+            byte[] png = Png.encode(new Png.Image(size, size, argb));
+            replace(tilePath(d, rx, rz, level), tmp -> Files.write(tmp, png));
         }
-        Path f = dir(d).resolve("r." + rx + "." + rz + ".dat"), tmp = f.resolveSibling(f.getFileName() + ".tmp" + Thread.currentThread().threadId());
-        try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) { r.write(out); }
-        Files.move(tmp, f, StandardCopyOption.REPLACE_EXISTING);
-        return r;
+        replace(cached(d, rx, rz, ".dat"), tmp -> {
+            try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) { data.write(out); }
+        });
+        return data;
     }
 
-    private static BufferedImage scale(BufferedImage src, int size) {
-        BufferedImage out = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
-        java.awt.Graphics2D g = out.createGraphics();
-        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
-        g.drawImage(src.getScaledInstance(size, size, Image.SCALE_AREA_AVERAGING), 0, 0, null);
-        g.dispose();
-        return out;
+    private interface Writer { void write(Path tmp) throws IOException; }
+
+    /** Writes next to the target and moves it in place, so a crash never leaves half a file. */
+    private static void replace(Path target, Writer writer) throws IOException {
+        Path tmp = target.resolveSibling(target.getFileName() + ".tmp" + Thread.currentThread().threadId());
+        writer.write(tmp);
+        Moves.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
     }
 
-    // ------------------------------------------------------------------ world-wide suggestions
-
-    /** Extra reasons per chunk (key -> bits) that need the whole dimension: players, spawn, End island, farm structures. */
-    public Map<Long, Integer> globalReasons(Dimension d) { return global.getOrDefault(d.key(), Map.of()); }
-
-    public List<String> globalNotes(Dimension d) { return globalNotes.getOrDefault(d.key(), List.of()); }
-
-    private void finishDimension(Dimension d) {
-        Map<Long, Integer> g = new HashMap<>();
-        List<String> notes = new ArrayList<>();
-        List<RegionData> all = new ArrayList<>();
-        List<int[]> regions;
-        try { regions = d.regions(); } catch (IOException e) { regions = List.of(); notes.add("could not list the regions: " + e.getMessage()); }
-        for (int[] r : regions) {
-            try {
-                all.add(region(d, r[0], r[1]));
-            } catch (IOException | RuntimeException e) { // keep going: one damaged file must not hide the rest
-                notes.add("could not read region " + r[0] + "," + r[1] + ": " + e.getMessage());
-            }
-        }
-        Set<Long> existing = new HashSet<>();
-        for (RegionData r : all) for (int i = 0; i < 1024; i++) if (r.state[i] != RegionData.NONE) existing.add(key(r.cx(i), r.cz(i)));
-
-        for (Object[] p : world.playerPlaces()) {
-            if (!d.id.equals(p[0])) continue;
-            int x = (Integer) p[1], z = (Integer) p[3];
-            int rad = "world spawn".equals(p[4]) ? Math.max(1, world.spawnChunkRadius) : 1;
-            addArea(g, existing, x >> 4, z >> 4, rad, RegionData.R_PLAYER);
-            notes.add(p[4] + " at " + x + " " + p[2] + " " + z);
-        }
-        if (d.id.equals("minecraft:the_end")) {
-            int n = 0;
-            for (long k : existing) {
-                int cx = keyX(k), cz = keyZ(k);
-                if (cx * cx + cz * cz <= 13 * 13) { g.merge(k, RegionData.R_END, (a, b) -> a | b); n++; }
-            }
-            if (n > 0) notes.add("main End island (exit portal, pillars, gateways): " + n + " chunks");
-            for (RegionData r : all)
-                for (int[] e : r.gatewayExits) { addArea(g, existing, e[0] >> 4, e[2] >> 4, 1, RegionData.R_END); notes.add("End gateway exit at " + e[0] + " " + e[1] + " " + e[2]); }
-        }
-        for (RegionData r : all)
-            for (Map.Entry<Integer, List<String[]>> e : r.references.entrySet()) {
-                int i = e.getKey();
-                if ((r.reasons[i] & (RegionData.R_BUILD | RegionData.R_STORAGE | RegionData.R_MOBS)) == 0) continue;
-                for (String[] ref : e.getValue()) {
-                    if (!FARM_STRUCTURES.contains(ref[0])) continue;
-                    long sk = key(Integer.parseInt(ref[1]), Integer.parseInt(ref[2]));
-                    if (existing.contains(sk) && (g.getOrDefault(sk, 0) & RegionData.R_STRUCTURE) == 0) {
-                        g.merge(sk, RegionData.R_STRUCTURE, (a, b) -> a | b);
-                        notes.add(ref[0].replace("minecraft:", "") + " start chunk " + ref[1] + "," + ref[2] + " (your build at chunk " + r.cx(i) + "," + r.cz(i) + " is inside it)");
-                    }
+    /** The image at half its size; each pixel is the average of the visible ones among four. */
+    private static int[] halved(int[] argb, int size) {
+        int half = size / 2;
+        int[] out = new int[half * half];
+        for (int y = 0; y < half; y++)
+            for (int x = 0; x < half; x++) {
+                int r = 0, g = 0, b = 0, n = 0;
+                for (int k = 0; k < 4; k++) {
+                    int p = argb[(y * 2 + (k >> 1)) * size + x * 2 + (k & 1)];
+                    if (p >>> 24 == 0) continue;
+                    r += p >> 16 & 255;
+                    g += p >> 8 & 255;
+                    b += p & 255;
+                    n++;
                 }
+                if (n > 0) out[y * half + x] = 0xFF000000 | r / n << 16 | g / n << 8 | b / n;
             }
-        globalNotes.put(d.key(), notes);
-        global.put(d.key(), g);
-    }
-
-    private static void addArea(Map<Long, Integer> g, Set<Long> existing, int cx, int cz, int rad, int bit) {
-        for (int x = cx - rad; x <= cx + rad; x++)
-            for (int z = cz - rad; z <= cz + rad; z++) {
-                long k = key(x, z);
-                if (existing.contains(k)) g.merge(k, bit, (a, b) -> a | b);
-            }
-    }
-
-    /** Every chunk that exists in the dimension (any status). */
-    public Set<Long> existingChunks(Dimension d) throws IOException {
-        Set<Long> s = new HashSet<>();
-        for (int[] r : d.regions()) {
-            RegionData rd = region(d, r[0], r[1]);
-            for (int i = 0; i < 1024; i++) if (rd.state[i] != RegionData.NONE) s.add(key(rd.cx(i), rd.cz(i)));
-        }
-        return s;
+        return out;
     }
 
     @Override
