@@ -3,6 +3,7 @@ package io.github.estebansa19.upkeep;
 import io.github.estebansa19.upkeep.create.WorldCopy;
 import io.github.estebansa19.upkeep.job.Job;
 import io.github.estebansa19.upkeep.job.Parallel;
+import io.github.estebansa19.upkeep.job.Signal;
 import io.github.estebansa19.upkeep.nbt.Nbt;
 import io.github.estebansa19.upkeep.region.RegionFile;
 import io.github.estebansa19.upkeep.region.RegionFile.RawChunk;
@@ -12,6 +13,7 @@ import io.github.estebansa19.upkeep.world.World;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -186,6 +188,19 @@ final class WorldCopyTest {
         Files.writeString(unfinished.resolve("upkeep-unfinished"), "");
         check(WorldCopy.run(w, options(w, false, ChunkSet.of(0, 0)), new Job()).verified(), "a copy that was interrupted");
         check(!Files.exists(unfinished), "cleaned up");
+    }
+
+    static void aWorldOpenedWhileItIsCopiedIsRefused() throws Exception {
+        World w = new TestWorld().land(0, 0, 1, 0).write();
+        Path lock = Files.writeString(w.dir.resolve("session.lock"), "x");
+        try (FileChannel game = FileChannel.open(lock, StandardOpenOption.WRITE)) {
+            Job job = new Job(new Signal() {
+                @Override
+                public void ring() { try { if (game.isOpen()) game.tryLock(); } catch (java.io.IOException | OverlappingFileLockException e) { /* it has it already */ } }
+            });
+            check(failure(() -> WorldCopy.run(w, options(w, false, ChunkSet.of(0, 0)), job)).contains("open in Minecraft"), "it may have saved in between");
+        }
+        try (var files = Files.list(w.dir.getParent())) { same(1L, files.count(), "nothing is left behind"); }
     }
 
     static void anOpenWorldIsRefused() throws Exception {

@@ -275,19 +275,21 @@ public final class WorldScan implements Closeable {
         });
     }
 
-    private RegionData remember(Dimension d, Region r, RegionScanner.Result result) throws IOException {
+    private RegionData remember(Dimension d, Region r, RegionScanner.Result result) {
         RegionData data = result.data();
         data.stamp = r.version();
-        ScanCache cache = caches.get(d.key());
+        List<Png.Image> pictures = new ArrayList<>();
         int[] argb = result.argb();
-        int size = RegionScanner.TILE;
-        for (int level = 0; level < TILE_SIZES.length; level++) {
-            while (size > TILE_SIZES[level]) { argb = halved(argb, size); size /= 2; }
-            cache.writePicture(r.rx(), r.rz(), level, Png.encode(new Png.Image(size, size, argb)));
-        }
-        while (size > 32) { argb = halved(argb, size); size /= 2; }
+        for (int size = RegionScanner.TILE; size > 32; argb = halved(argb, size), size /= 2)
+            for (int wanted : TILE_SIZES) if (size == wanted) pictures.add(new Png.Image(size, size, argb));
         for (int i = 0; i < 1024; i++) data.colors[i] = argb[i] << 8 | argb[i] >>> 24;
-        cache.add(data);
+        try {
+            ScanCache cache = caches.get(d.key());
+            for (int level = 0; level < pictures.size(); level++) cache.writePicture(r.rx(), r.rz(), level, Png.encode(pictures.get(level)));
+            cache.add(data);
+        } catch (IOException e) {
+            // a full disk, for example: it is read again next time
+        }
         Map<Long, RegionData> remembered = remembered(d);
         synchronized (remembered) { remembered.put(ChunkSet.key(r.rx(), r.rz()), data); }
         return data;

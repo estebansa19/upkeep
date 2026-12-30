@@ -68,16 +68,16 @@ final class Api {
         routes.put("GET world", r -> open == null ? Map.of() : describe(open));
         routes.put("POST refresh", r -> Map.of("changed", open != null && open.scan.refresh()));
         routes.put("GET land", this::land);
-        routes.put("GET tile", r -> new File("image/png", Files.readAllBytes(world().scan.tile(dimension(r), r.number("rx"), r.number("rz"), Math.clamp(r.number("level"), 0, 1)))));
+        routes.put("GET tile", r -> new File("image/png", Files.readAllBytes(world(r).scan.tile(dimension(r), r.number("rx"), r.number("rz"), Math.clamp(r.number("level"), 0, 1)))));
         routes.put("GET chunk", this::chunk);
-        routes.put("GET plan", r -> plan(world().plan.view(dimension(r))));
-        routes.put("GET found", r -> plan(world().plan.viewSoFar(dimension(r))));
+        routes.put("GET plan", r -> plan(world(r).plan.view(dimension(r))));
+        routes.put("GET found", r -> plan(world(r).plan.viewSoFar(dimension(r))));
         routes.put("POST edit", this::edit);
         routes.put("POST follow", this::follow);
         routes.put("POST regenerate", this::regenerate);
         routes.put("POST import", this::importSelection);
         routes.put("GET export", this::exportSelection);
-        routes.put("GET check", r -> check(r.text("version")));
+        routes.put("GET check", r -> check(r));
         routes.put("GET server", r -> servers.status(r.text("version")));
         routes.put("POST server", this::prepareServer);
         routes.put("POST create", this::create);
@@ -170,7 +170,7 @@ final class Api {
         if (!World.isWorld(folder)) throw new Bad("There is no Minecraft world in " + folder + " (a world folder has a level.dat)");
         OpenWorld next = prepared, before = open;
         prepared = null;
-        if (next == null || !next.world.dir.equals(folder.toAbsolutePath().normalize())) {
+        if (next == null || !next.world.isCurrent(folder)) {
             if (next != null) next.close();
             next = new OpenWorld(folder, data, changed);
         } else next.scan.refresh(); // somebody may have played since
@@ -185,14 +185,16 @@ final class Api {
         try { return Path.of(typed.trim().replaceAll("^\"|\"$", "")); } catch (InvalidPathException e) { throw new Bad("That isn't a folder path"); }
     }
 
-    private OpenWorld world() {
+    /** The world that is open. A page says which one it is about, because another window can open another one at any time. */
+    private OpenWorld world(Request r) {
         OpenWorld w = open;
         if (w == null) throw new Bad("No world is open");
+        if (r.query().containsKey("world") && r.number("world") != w.id) throw new Bad("Upkeep has opened another world meanwhile");
         return w;
     }
 
     private Dimension dimension(Request r) {
-        Dimension d = world().world.dimension(r.text("dimension"));
+        Dimension d = world(r).world.dimension(r.text("dimension"));
         if (d == null) throw new Bad("This world has no dimension called " + r.text("dimension"));
         return d;
     }
@@ -218,7 +220,7 @@ final class Api {
      * and for each one its x and z, a version, a bit per chunk that exists, the time spent there, and its map with one pixel per chunk.
      */
     private Object land(Request r) {
-        WorldScan.Finished finished = world().scan.finishedSince(dimension(r), r.number("from"));
+        WorldScan.Finished finished = world(r).scan.finishedSince(dimension(r), r.number("from"));
         List<RegionData> regions = finished.regions();
         ByteBuffer out = ByteBuffer.allocate(8 + regions.size() * (12 + 128 + 1024 + 4096)).putInt(finished.round()).putInt(regions.size());
         for (RegionData region : regions) {
@@ -239,7 +241,7 @@ final class Api {
 
     private Object chunk(Request r) throws IOException {
         int cx = r.number("cx"), cz = r.number("cz");
-        DimensionFacts facts = world().scan.facts(dimension(r));
+        DimensionFacts facts = world(r).scan.facts(dimension(r));
         if (!facts.existing.contains(cx, cz)) return Map.of("exists", false);
         RegionData region = facts.region(cx, cz);
         int i = ChunkSet.index(cx, cz);
@@ -273,17 +275,17 @@ final class Api {
                 throw new Bad("Bad region " + key);
             }
         });
-        world().plan.edit(dimension(r), regions);
+        world(r).plan.edit(dimension(r), regions);
         return Map.of();
     }
 
     private Object follow(Request r) throws IOException {
-        world().plan.follow(dimension(r), r.number("margin"));
-        return plan(world().plan.view(dimension(r)));
+        world(r).plan.follow(dimension(r), r.number("margin"));
+        return plan(world(r).plan.view(dimension(r)));
     }
 
     private Object regenerate(Request r) throws IOException {
-        world().plan.regenerate(dimension(r), r.yes("on"));
+        world(r).plan.regenerate(dimension(r), r.yes("on"));
         return Map.of();
     }
 
@@ -291,16 +293,16 @@ final class Api {
         Dimension d = dimension(r);
         ChunkSet keep;
         try {
-            keep = SelectionFile.parse(r.text("text"), () -> world().scan.facts(d).existing);
+            keep = SelectionFile.parse(r.text("text"), () -> world(r).scan.facts(d).existing);
         } catch (IOException e) {
             throw new Bad(e.getMessage());
         }
-        world().plan.choose(d, keep);
-        return plan(world().plan.view(d));
+        world(r).plan.choose(d, keep);
+        return plan(world(r).plan.view(d));
     }
 
     private Object exportSelection(Request r) throws IOException {
-        String text = SelectionFile.format(world().plan.view(dimension(r)).keep());
+        String text = SelectionFile.format(world(r).plan.view(dimension(r)).keep());
         return new File("text/csv; charset=utf-8", text.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -314,8 +316,8 @@ final class Api {
 
     // ------------------------------------------------------------------ the new world
 
-    private Object check(String version) throws IOException {
-        Check.Report report = world().check(version);
+    private Object check(Request r) throws IOException {
+        Check.Report report = world(r).check(r.text("version"));
         List<Object> issues = new ArrayList<>();
         for (Check.Issue i : report.issues().subList(0, Math.min(LARGEST_ISSUE_LIST, report.issues().size()))) {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -343,7 +345,7 @@ final class Api {
 
     private synchronized Object create(Request r) throws IOException {
         if (isRunning(creation)) throw new Bad("A new world is already being written");
-        OpenWorld w = world();
+        OpenWorld w = world(r);
         String name = r.text("name").trim(), version = r.text("version");
         if (name.isEmpty()) throw new Bad("Give the new world a name");
         Path parent = path(r.text("parent"));

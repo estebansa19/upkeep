@@ -196,6 +196,17 @@ final class ScanTest {
         }
     }
 
+    static void aFullDiskDoesNotHideBuilds() throws Exception {
+        TestWorld w = new TestWorld();
+        w.chunk(3, 3).filledChest(61);
+        Path cache = Files.writeString(w.folder.resolveSibling("no-folder"), "nothing can be written below a file");
+        try (WorldScan scan = new WorldScan(w.write(), cache, BlockColors.builtIn())) {
+            DimensionFacts facts = scan.facts(scan.world.dimension("overworld"));
+            same(ChunkSet.of(3, 3), facts.work(), "the chest is found");
+            same(0, facts.damaged().length, "nothing is damaged");
+        }
+    }
+
     static void theCacheDoesNotGrowWithEveryChange() throws Exception {
         TestWorld w = new TestWorld();
         Path cache = cacheOf(w);
