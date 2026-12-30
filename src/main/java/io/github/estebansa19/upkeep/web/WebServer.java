@@ -65,6 +65,9 @@ public final class WebServer {
         server.start();
     }
 
+    /** Looks for the worlds while the browser opens. */
+    public void prepareWorlds() { api.prepareWorlds(); }
+
     private int port() { return server.getAddress().getPort(); }
 
     public String url() { return "http://127.0.0.1:" + port() + "/"; }

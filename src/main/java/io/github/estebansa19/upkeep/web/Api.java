@@ -33,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
 
 /** What the page can ask for. One world is open at a time. */
 final class Api {
@@ -49,6 +50,8 @@ final class Api {
     private final ServerJars servers;
     private final RecentWorlds recent;
     private volatile OpenWorld open;
+    private OpenWorld prepared; // read already, in case it is the one that is opened
+    private volatile CompletableFuture<List<Map<String, Object>>> worlds;
     private volatile Task creation, download;
     /** Rings when {@link #state} may have changed. */
     final Signal changed = new Signal();
@@ -105,8 +108,29 @@ final class Api {
 
     // ------------------------------------------------------------------ worlds
 
+    /** Looks for the worlds before the page asks. */
+    void prepareWorlds() { worlds = CompletableFuture.supplyAsync(this::findWorlds, Thread::startVirtualThread); }
+
+    /** Whoever sees the list needs a moment to choose. Meanwhile the likeliest world is read: the one that was played last. */
+    private List<Map<String, Object>> worlds() {
+        CompletableFuture<List<Map<String, Object>>> before = worlds; // used once
+        worlds = null;
+        List<Map<String, Object>> found = before == null ? findWorlds() : before.join();
+        found.stream().filter(w -> !w.containsKey("error")).findFirst().ifPresent(w -> Thread.startVirtualThread(() -> prepare((Path) w.get("path"))));
+        return found;
+    }
+
+    private synchronized void prepare(Path folder) {
+        if (open != null || prepared != null) return;
+        try {
+            prepared = new OpenWorld(folder, data, changed);
+        } catch (IOException | RuntimeException e) {
+            // opening it says what is wrong
+        }
+    }
+
     /** Worlds in the launcher folders, and others that were opened before. */
-    private Object worlds() {
+    private List<Map<String, Object>> findWorlds() {
         Map<Path, String> where = new LinkedHashMap<>();
         for (WorldFinder.Found f : WorldFinder.find()) where.put(f.dir(), f.instance() == null ? f.launcher() : f.instance() + ", " + f.launcher());
         for (Path folder : recent.list()) where.putIfAbsent(folder, String.valueOf(folder.getParent()));
@@ -144,9 +168,14 @@ final class Api {
         Path folder = path(r.text("path"));
         if (!World.isWorld(folder) && folder.getParent() != null && World.isWorld(folder.getParent())) folder = folder.getParent(); // somebody pasted level.dat
         if (!World.isWorld(folder)) throw new Bad("There is no Minecraft world in " + folder + " (a world folder has a level.dat)");
-        OpenWorld next = new OpenWorld(folder, data, changed);
-        if (open != null) open.close();
+        OpenWorld next = prepared, before = open;
+        prepared = null;
+        if (next == null || !next.world.dir.equals(folder.toAbsolutePath().normalize())) {
+            if (next != null) next.close();
+            next = new OpenWorld(folder, data, changed);
+        } else next.scan.refresh(); // somebody may have played since
         open = next;
+        if (before != null) before.close();
         changed.ring();
         recent.add(next.world.dir);
         return describe(next);
