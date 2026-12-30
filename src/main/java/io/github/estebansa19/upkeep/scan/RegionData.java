@@ -2,17 +2,19 @@ package io.github.estebansa19.upkeep.scan;
 
 import io.github.estebansa19.upkeep.select.ChunkSet;
 
-import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
-/** What one region (32x32 chunks) holds, per chunk index 0..1023. Cached on disk next to the map tile. */
+/** What one region (32x32 chunks) holds, per chunk index 0..1023. Remembered on disk by {@link ScanCache}. */
 public final class RegionData {
-    static final int FORMAT = 7; // bump whenever scan results change, so caches are rebuilt
+    static final int FORMAT = 8; // bump whenever scan results change, so caches are rebuilt
 
     public static final byte NONE = 0, UNFINISHED = 1, FULL = 2, DAMAGED = 3;
 
@@ -39,6 +41,7 @@ public final class RegionData {
     public final int[] traders = new int[1024];
     public final int[] placedObjects = new int[1024];    // item frames, armor stands, boats, minecarts
     public final int[] portalBlocks = new int[1024];
+    public final int[] colors = new int[1024];           // the map with one pixel (0xAARRGGBB) per chunk
     public final Map<Integer, List<StructureRef>> structures = new TreeMap<>();
     public final List<int[]> gatewayExits = new ArrayList<>(); // where used End gateways lead, {x, y, z}
     final List<UnknownBlock> unknownBlocks = new ArrayList<>();
@@ -52,22 +55,31 @@ public final class RegionData {
     private List<byte[]> byteColumns() { return List.of(state, blending, fluidEdges); }
 
     private List<int[]> intColumns() {
-        return List.of(dataVersion, seconds, kilobytes, placedBlocks, workstations, filledContainers, ownedMobs, traders, placedObjects, portalBlocks);
+        return List.of(dataVersion, seconds, kilobytes, placedBlocks, workstations, filledContainers, ownedMobs, traders, placedObjects, portalBlocks, colors);
     }
 
+    /** Most columns are the same number 1024 times, so those are stored as one. */
     void write(DataOutputStream out) throws IOException {
-        out.writeInt(FORMAT);
         out.writeInt(rx);
         out.writeInt(rz);
         out.writeLong(stamp);
         for (byte[] column : byteColumns()) out.write(column);
-        for (int[] column : intColumns()) for (int v : column) out.writeInt(v);
+        for (int[] column : intColumns()) {
+            boolean same = true;
+            for (int v : column) same &= v == column[0];
+            out.writeBoolean(same);
+            if (same) out.writeInt(column[0]);
+            else for (int v : column) out.writeInt(v);
+        }
+        List<String> names = structures.values().stream().flatMap(List::stream).map(StructureRef::structure).distinct().toList();
+        out.writeInt(names.size());
+        for (String name : names) out.writeUTF(name);
         out.writeInt(structures.size());
         for (Map.Entry<Integer, List<StructureRef>> e : structures.entrySet()) {
-            out.writeShort(e.getKey());
-            out.writeShort(e.getValue().size());
+            out.writeInt(e.getKey());
+            out.writeInt(e.getValue().size());
             for (StructureRef ref : e.getValue()) {
-                out.writeUTF(ref.structure());
+                out.writeInt(names.indexOf(ref.structure()));
                 out.writeInt(ref.startX());
                 out.writeInt(ref.startZ());
             }
@@ -76,28 +88,38 @@ public final class RegionData {
         for (int[] exit : gatewayExits) for (int v : exit) out.writeInt(v);
         out.writeInt(unknownBlocks.size());
         for (UnknownBlock b : unknownBlocks) {
-            out.writeShort(b.index());
+            out.writeInt(b.index());
             out.writeUTF(b.id());
             out.writeInt(b.count());
         }
     }
 
-    /** Null when the file was written by another version of Upkeep. */
-    static RegionData read(DataInputStream in) throws IOException {
-        if (in.readInt() != FORMAT) return null;
-        RegionData d = new RegionData(in.readInt(), in.readInt());
-        d.stamp = in.readLong();
-        for (byte[] column : d.byteColumns()) in.readFully(column);
-        for (int[] column : d.intColumns()) for (int i = 0; i < column.length; i++) column[i] = in.readInt();
-        for (int n = in.readInt(); n > 0; n--) {
-            int index = in.readShort();
+    static RegionData read(ByteBuffer in) {
+        RegionData d = new RegionData(in.getInt(), in.getInt());
+        d.stamp = in.getLong();
+        for (byte[] column : d.byteColumns()) in.get(column);
+        for (int[] column : d.intColumns()) {
+            if (in.get() != 0) { Arrays.fill(column, in.getInt()); continue; }
+            in.asIntBuffer().get(column);
+            in.position(in.position() + 4 * column.length);
+        }
+        String[] names = new String[in.getInt()];
+        for (int i = 0; i < names.length; i++) names[i] = text(in);
+        for (int n = in.getInt(); n > 0; n--) {
+            int index = in.getInt();
             List<StructureRef> refs = new ArrayList<>();
-            for (int k = in.readShort(); k > 0; k--) refs.add(new StructureRef(in.readUTF(), in.readInt(), in.readInt()));
+            for (int k = in.getInt(); k > 0; k--) refs.add(new StructureRef(names[in.getInt()], in.getInt(), in.getInt()));
             d.structures.put(index, refs);
         }
-        for (int n = in.readInt(); n > 0; n--) d.gatewayExits.add(new int[] { in.readInt(), in.readInt(), in.readInt() });
-        for (int n = in.readInt(); n > 0; n--) d.unknownBlocks.add(new UnknownBlock(in.readShort(), in.readUTF(), in.readInt()));
+        for (int n = in.getInt(); n > 0; n--) d.gatewayExits.add(new int[] { in.getInt(), in.getInt(), in.getInt() });
+        for (int n = in.getInt(); n > 0; n--) d.unknownBlocks.add(new UnknownBlock(in.getInt(), text(in), in.getInt()));
         return d;
+    }
+
+    private static String text(ByteBuffer in) {
+        byte[] bytes = new byte[in.getShort() & 0xffff];
+        in.get(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     public long key(int index) { return ChunkSet.key(cx(index), cz(index)); }

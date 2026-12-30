@@ -1,6 +1,8 @@
 package io.github.estebansa19.upkeep.nbt;
 
 import java.io.*;
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
@@ -17,59 +19,112 @@ public final class Nbt {
 
     /** Reads an uncompressed or gzip-compressed root compound. */
     public static Map<String, Object> read(byte[] raw) throws IOException {
-        InputStream is = new ByteArrayInputStream(raw);
-        if (raw.length > 1 && (raw[0] & 0xff) == 0x1f && (raw[1] & 0xff) == 0x8b) is = new GZIPInputStream(is);
-        return readRoot(new DataInputStream(new BufferedInputStream(is)));
+        if (raw.length > 1 && (raw[0] & 0xff) == 0x1f && (raw[1] & 0xff) == 0x8b)
+            try (InputStream in = new GZIPInputStream(new ByteArrayInputStream(raw))) { raw = in.readAllBytes(); }
+        return read(raw, raw.length, Set.of());
+    }
+
+    /** Reads a root compound from the start of {@code raw}, leaving out tags called one of {@code skipped}: most of a chunk is light. */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> read(byte[] raw, int length, Set<String> skipped) throws IOException {
+        Reader in = new Reader(ByteBuffer.wrap(raw, 0, length), skipped);
+        try {
+            byte t = in.data.get();
+            if (t != COMPOUND) throw new IOException("root tag is not a compound (type " + t + ")");
+            in.text();
+            return (Map<String, Object>) in.payload(COMPOUND, 0);
+        } catch (BufferUnderflowException e) {
+            throw new EOFException("the NBT ends too early");
+        }
     }
 
     public static Map<String, Object> readFile(java.nio.file.Path p) throws IOException {
         return read(java.nio.file.Files.readAllBytes(p));
     }
 
-    @SuppressWarnings("unchecked")
-    static Map<String, Object> readRoot(DataInput in) throws IOException {
-        byte t = in.readByte();
-        if (t != COMPOUND) throw new IOException("root tag is not a compound (type " + t + ")");
-        in.readUTF();
-        return (Map<String, Object>) readPayload(in, COMPOUND, 0);
-    }
+    private static final class Reader {
+        /** The same few names and block ids come up millions of times, so the last ones are kept. Threads may overwrite each other's. */
+        private static final String[] KNOWN = new String[1 << 13];
 
-    private static Object readPayload(DataInput in, byte t, int depth) throws IOException {
-        if (depth > 512) throw new IOException("NBT nested too deeply");
-        switch (t) {
-            case BYTE: return in.readByte();
-            case SHORT: return in.readShort();
-            case INT: return in.readInt();
-            case LONG: return in.readLong();
-            case FLOAT: return in.readFloat();
-            case DOUBLE: return in.readDouble();
-            case BYTE_ARRAY: { byte[] b = new byte[checkLen(in.readInt())]; in.readFully(b); return b; }
-            case STRING: return in.readUTF();
-            case LIST: {
-                byte et = in.readByte();
-                int n = checkLen(in.readInt());
-                NbtList l = new NbtList(et);
-                for (int i = 0; i < n; i++) l.add(readPayload(in, et, depth + 1));
-                return l;
-            }
-            case COMPOUND: {
-                LinkedHashMap<String, Object> m = new LinkedHashMap<>();
-                while (true) {
-                    byte ct = in.readByte();
-                    if (ct == END) return m;
-                    String name = in.readUTF();
-                    m.put(name, readPayload(in, ct, depth + 1));
-                }
-            }
-            case INT_ARRAY: { int n = checkLen(in.readInt()); int[] a = new int[n]; for (int i = 0; i < n; i++) a[i] = in.readInt(); return a; }
-            case LONG_ARRAY: { int n = checkLen(in.readInt()); long[] a = new long[n]; for (int i = 0; i < n; i++) a[i] = in.readLong(); return a; }
-            default: throw new IOException("bad tag type " + t);
+        final ByteBuffer data; // big endian, as NBT is
+        final Set<String> skipped;
+
+        Reader(ByteBuffer data, Set<String> skipped) {
+            this.data = data;
+            this.skipped = skipped;
         }
-    }
 
-    private static int checkLen(int n) throws IOException {
-        if (n < 0 || n > 64 * 1024 * 1024) throw new IOException("bad NBT length " + n);
-        return n;
+        Object payload(byte t, int depth) throws IOException {
+            if (depth > 512) throw new IOException("NBT nested too deeply");
+            switch (t) {
+                case BYTE: return data.get();
+                case SHORT: return data.getShort();
+                case INT: return data.getInt();
+                case LONG: return data.getLong();
+                case FLOAT: return data.getFloat();
+                case DOUBLE: return data.getDouble();
+                case BYTE_ARRAY: { byte[] b = new byte[length(1)]; data.get(b); return b; }
+                case STRING: return text();
+                case LIST: {
+                    byte et = data.get();
+                    int n = length(0);
+                    NbtList l = new NbtList(et);
+                    for (int i = 0; i < n; i++) l.add(payload(et, depth + 1));
+                    return l;
+                }
+                case COMPOUND: {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    for (byte ct; (ct = data.get()) != END; ) {
+                        String name = text();
+                        if (skipped.contains(name)) skip(ct, depth + 1);
+                        else m.put(name, payload(ct, depth + 1));
+                    }
+                    return m;
+                }
+                case INT_ARRAY: { int[] a = new int[length(4)]; data.asIntBuffer().get(a); move(a.length * 4); return a; }
+                case LONG_ARRAY: { long[] a = new long[length(8)]; data.asLongBuffer().get(a); move(a.length * 8); return a; }
+                default: throw new IOException("bad tag type " + t);
+            }
+        }
+
+        private void skip(byte t, int depth) throws IOException {
+            switch (t) {
+                case BYTE_ARRAY: move(length(1)); break;
+                case INT_ARRAY: move(length(4) * 4); break;
+                case LONG_ARRAY: move(length(8) * 8); break;
+                default: payload(t, depth);
+            }
+        }
+
+        private void move(int bytes) { data.position(data.position() + bytes); }
+
+        /** The number of elements that follow, each at least this many bytes. */
+        private int length(int size) throws IOException {
+            int n = data.getInt();
+            if (n < 0 || n > 64 * 1024 * 1024) throw new IOException("bad NBT length " + n);
+            if ((long) n * size > data.remaining()) throw new EOFException("the NBT ends too early");
+            return n;
+        }
+
+        private String text() throws IOException {
+            int from = data.position(), n = data.getShort() & 0xffff, start = from + 2, h = n;
+            if (n > data.remaining()) throw new EOFException("the NBT ends too early");
+            byte[] bytes = data.array();
+            for (int i = start; i < start + n; i++) h = h * 31 + bytes[i];
+            data.position(start + n);
+            int slot = (h ^ h >>> 13) & KNOWN.length - 1;
+            String known = KNOWN[slot];
+            if (known != null && isSame(known, bytes, start, n)) return known;
+            String text = new DataInputStream(new ByteArrayInputStream(bytes, from, n + 2)).readUTF();
+            if (text.length() == n && n < 64) KNOWN[slot] = text; // short and plain ASCII
+            return text;
+        }
+
+        private static boolean isSame(String text, byte[] bytes, int start, int n) {
+            if (text.length() != n) return false;
+            for (int i = 0; i < n; i++) if (text.charAt(i) != bytes[start + i]) return false;
+            return true;
+        }
     }
 
     public static byte typeOf(Object o) {

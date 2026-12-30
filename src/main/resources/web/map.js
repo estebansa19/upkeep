@@ -2,7 +2,7 @@
 import { Camera } from './camera.js';
 import { Land, outlineOf } from './land.js';
 import { drawSigns } from './signs.js';
-import { levelFor } from './tiles.js';
+import { levelFor, SMALLEST, tileName } from './tiles.js';
 
 const REGION = 512, CHUNK = 16, CLICK_SLOP = 4;
 const light = matchMedia('(prefers-color-scheme: light)');
@@ -18,7 +18,8 @@ export class WorldMap {
   #tiles;
   #events;
   #colors;
-  #dimension = null; // { key, plan, time }
+  #world = null; // its id
+  #dimension = null; // { key, plan, land, ready, planned }, see main.js
   #camera = new Camera(() => ({ w: this.#canvas.clientWidth, h: this.#canvas.clientHeight }));
   #land = new Land();
   #pointedAt = null; // the place under the mouse, here or in the list
@@ -43,7 +44,8 @@ export class WorldMap {
 
   // ---- what to show
 
-  show(dimension) {
+  show(world, dimension) {
+    this.#world = world;
     this.#dimension = dimension;
     this.#pointedAt = this.#marked = null;
     this.#land.forget();
@@ -139,8 +141,9 @@ export class WorldMap {
     c.fillStyle = this.#colors.map;
     c.fillRect(0, 0, w, h);
     if (!this.#dimension) return false;
-    const regions = this.#visibleRegions(w, h), { plan, ready } = this.#dimension, fading = this.#drawLand(regions, now);
-    if (plan.regenerate && ready) this.#strokeRegions(regions, (r) => this.#land.outline(r.key, r.rx, r.rz, plan), this.#colors.keep, 2);
+    if (!this.#dimension.plan.places.includes(this.#pointedAt)) this.#pointedAt = null; // there are other places now
+    const regions = this.#visibleRegions(w, h), { plan, planned } = this.#dimension, fading = this.#drawLand(regions, now);
+    if (plan.regenerate && planned) this.#strokeRegions(regions, (r) => this.#land.outline(r.key, r.rx, r.rz, plan), this.#colors.keep, 2);
     for (const area of new Set([this.#marked, this.#pointedAt?.area])) if (area) this.#strokeRegions(regions, (r) => outlineOf(area, r.rx, r.rz), '#ffffff', 3);
     if (this.mode !== 'move') this.#drawGrid(w, h);
     this.#drawBrush();
@@ -161,15 +164,16 @@ export class WorldMap {
   }
 
   #drawLand(regions, now) {
-    const { key } = this.#dimension, wanted = levelFor(this.scale * devicePixelRatio), name = (level, r) => `${key}/${level}/${r.key}`;
+    const wanted = levelFor(this.scale * devicePixelRatio), name = (level, r) => tileName(this.#world, this.#dimension, level, r.key);
     const look = { dimension: this.#dimension, showTime: this.showTime, background: this.#colors.background, light: light.matches };
     let fading = false;
     this.#context.imageSmoothingEnabled = this.scale * devicePixelRatio < 1;
     for (const r of regions) {
-      const tile = [wanted, 0, 1, 2].map((level) => this.#tiles.image(name(level, r))).find(Boolean); // a wrong size is better than nothing
+      const image = wanted !== SMALLEST && [wanted, 0, 1].map((level) => this.#tiles.image(name(level, r))).find(Boolean); // a wrong size is better than a blurred one
+      const tile = image || this.#dimension.land.get(r.key).picture;
       if (this.#land.draw(this.#context, r, tile, now, look)) fading = true;
     }
-    this.#tiles.show(regions.map((r) => name(wanted, r)).filter((n) => !this.#tiles.has(n)));
+    this.#tiles.show(wanted === SMALLEST ? [] : regions.map((r) => name(wanted, r)));
     this.#land.tidy(regions);
     return fading;
   }

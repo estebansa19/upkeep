@@ -8,6 +8,12 @@ public final class Job {
     private volatile String phase = "Starting";
     private volatile boolean cancelled;
     private final AtomicLong done = new AtomicLong(), total = new AtomicLong();
+    private final Signal changed;
+
+    public Job() { this(new Signal()); }
+
+    /** {@code changed} rings after every step. */
+    public Job(Signal changed) { this.changed = changed; }
 
     public String phase() { return phase; }
     public long done() { return done.get(); }
@@ -18,17 +24,20 @@ public final class Job {
         done.set(0);
         total.set(steps);
         phase = name;
+        changed.ring();
     }
 
     public void step() {
         checkCancelled();
         done.incrementAndGet();
+        changed.ring();
     }
 
     public void progress(long doneNow, long totalNow) {
         checkCancelled();
         done.set(doneNow);
         total.set(totalNow);
+        changed.ring();
     }
 
     public void cancel() { cancelled = true; }

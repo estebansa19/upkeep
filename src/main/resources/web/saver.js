@@ -25,6 +25,8 @@ export class Saver {
     this.#timer = setTimeout(() => this.flush(), DELAY);
   }
 
+  get waiting() { return this.#waiting.size > 0; }
+
   /** What isn't on its way yet: [dimension, regions] pairs. */
   take() {
     clearTimeout(this.#timer);

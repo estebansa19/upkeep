@@ -17,6 +17,23 @@ export function timeColor(value, light) {
 
 export const minutesOf = (value) => 2 ** (value / 16) - 1;
 
+/**
+ * What the program answers about regions: { round, regions: [{ key, version, exists (a bit per chunk), time (a value per chunk),
+ * picture (the map with one pixel per chunk) }] }.
+ */
+export function readLand(buffer) {
+  const view = new DataView(buffer), regions = [];
+  for (let at = 8; at < buffer.byteLength; ) {
+    const key = `${view.getInt32(at)},${view.getInt32(at + 4)}`, version = view.getInt32(at + 8), picture = new OffscreenCanvas(32, 32);
+    const next = (length) => new Uint8ClampedArray(buffer, (at += length) - length, length);
+    next(12);
+    const exists = new Uint8Array(next(128)), time = next(1024);
+    picture.getContext('2d').putImageData(new ImageData(next(4096), 32, 32), 0, 0);
+    regions.push({ key, version, exists, time, picture });
+  }
+  return { round: view.getInt32(0), regions };
+}
+
 export class Land {
   #regions = new Map(); // key -> { image, tile, before, since, stale, fade }
   #outlines = new Map(); // key -> Path2D, measured in chunks
@@ -76,12 +93,12 @@ export class Land {
   }
 }
 
-function paint({ key, rx, rz }, tile, { dimension: { plan, time, ready }, showTime, background, light }) {
-  const canvas = new OffscreenCanvas(tile.width, tile.height), c = canvas.getContext('2d'), minutes = time.get(key);
+function paint({ key, rx, rz }, tile, { dimension: { plan, land, planned }, showTime, background, light }) {
+  const canvas = new OffscreenCanvas(tile.width, tile.height), c = canvas.getContext('2d'), minutes = land.get(key).time;
   const all = (cx, cz) => plan.exists.has(cx, cz), lost = (cx, cz) => all(cx, cz) && !plan.keep.has(cx, cz);
   c.imageSmoothingEnabled = false;
   c.drawImage(tile, 0, 0);
-  const gray = showTime ? all : ready && plan.regenerate ? lost : null;
+  const gray = showTime ? all : planned && plan.regenerate ? lost : null;
   if (gray) {
     const mask = chunkImage(rx, rz, (cx, cz) => gray(cx, cz) && background);
     c.globalCompositeOperation = 'saturation';
@@ -91,7 +108,7 @@ function paint({ key, rx, rz }, tile, { dimension: { plan, time, ready }, showTi
     c.drawImage(mask, 0, 0, tile.width, tile.height);
     c.globalAlpha = 1;
   }
-  if (showTime && minutes) {
+  if (showTime) {
     c.globalAlpha = 0.85;
     c.drawImage(chunkImage(rx, rz, (cx, cz, i) => all(cx, cz) && minutes[i] >= TIME_FROM && timeColor(minutes[i], light)), 0, 0, tile.width, tile.height);
     c.globalAlpha = 1;

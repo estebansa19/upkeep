@@ -3,9 +3,12 @@ package io.github.estebansa19.upkeep.region;
 import io.github.estebansa19.upkeep.nbt.Nbt;
 
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.nio.file.*;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.InflaterInputStream;
@@ -76,9 +79,10 @@ public final class RegionFile implements Closeable {
         long off = (long) (locations[idx] >>> 8) * SECTOR;
         int sectors = locations[idx] & 0xff;
         if (off + 5 > fileLength) throw new IOException("chunk " + idx + " points past the end of " + path.getFileName());
+        ByteBuffer stored = ByteBuffer.wrap(new byte[(int) Math.min(sectors * SECTOR, fileLength - off)]);
         file.seek(off);
-        int len = file.readInt();
-        int comp = file.readUnsignedByte();
+        file.readFully(stored.array());
+        int len = stored.getInt(), comp = stored.get() & 0xff;
         int cx = cx(idx), cz = cz(idx);
         if ((comp & EXTERNAL_FLAG) != 0) {
             Path ext = path.resolveSibling("c." + cx + "." + cz + ".mcc");
@@ -87,9 +91,7 @@ public final class RegionFile implements Closeable {
         }
         if (len < 1 || len > sectors * SECTOR - 4 || off + 4 + len > fileLength)
             throw new IOException("bad length " + len + " for chunk " + cx + "," + cz + " in " + path.getFileName());
-        byte[] data = new byte[len - 1];
-        file.readFully(data);
-        return new RawChunk(comp, data, false);
+        return new RawChunk(comp, Arrays.copyOfRange(stored.array(), 5, 4 + len), false);
     }
 
     public Map<String, Object> nbt(int idx) throws IOException {
@@ -104,6 +106,19 @@ public final class RegionFile implements Closeable {
             case NONE: return r.data();
             case LZ4: return Lz4.decodeBlockStream(r.data());
             default: throw new IOException("unsupported chunk compression " + r.compression());
+        }
+    }
+
+    /** Unpacks one chunk after the other into the same memory. For one thread. */
+    public static final class Unpacker {
+        private final Inflate inflate = new Inflate();
+
+        /** The chunk without the tags called one of {@code skipped}. */
+        public Map<String, Object> nbt(RawChunk raw, Set<String> skipped) throws IOException {
+            int length = raw.compression() == ZLIB ? inflate.unpack(raw.data()) : -1;
+            if (length >= 0) return Nbt.read(inflate.out, length, skipped);
+            byte[] data = decompress(raw); // says what is wrong if something is
+            return Nbt.read(data, data.length, skipped);
         }
     }
 
