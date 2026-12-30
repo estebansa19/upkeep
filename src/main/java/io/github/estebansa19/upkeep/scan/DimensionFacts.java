@@ -12,7 +12,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.stream.LongStream;
 
 /** Everything known about one fully scanned dimension, including what only shows when all regions are looked at together. */
 public final class DimensionFacts {
@@ -31,6 +33,11 @@ public final class DimensionFacts {
     public final ChunkSet existing = new ChunkSet();
     private final Map<Long, RegionData> byRegion = new HashMap<>();
     private final Map<Long, int[]> reasons = new HashMap<>(); // region -> bits per chunk
+    private final Map<String, long[]> answers = new ConcurrentHashMap<>();
+    private volatile long kilobytes = -1;
+
+    @FunctionalInterface
+    private interface ChunkFilter { boolean test(RegionData region, int index); }
 
     DimensionFacts(Dimension dimension, List<RegionData> regions, List<Landmark> worldLandmarks) {
         this.dimension = dimension;
@@ -146,6 +153,29 @@ public final class DimensionFacts {
     public List<StructureRef> structures(int cx, int cz) {
         RegionData r = region(cx, cz);
         return r == null ? List.of() : r.structures.getOrDefault(ChunkSet.index(cx, cz), List.of());
+    }
+
+    /** The chunks a question is about, as {@link ChunkSet#key}s. Their answers never change, and there can be very many chunks to ask. */
+    private long[] where(String question, ChunkFilter filter) {
+        return answers.computeIfAbsent(question, k -> {
+            LongStream.Builder out = LongStream.builder();
+            forEachChunk((r, i) -> { if (filter.test(r, i)) out.add(r.key(i)); });
+            return out.build().toArray();
+        });
+    }
+
+    public long[] damaged() { return where("damaged", (r, i) -> r.state[i] == RegionData.DAMAGED); }
+
+    /** Readable chunks saved before {@code dataVersion}. */
+    public long[] savedBefore(int dataVersion) { return where("before " + dataVersion, (r, i) -> r.state[i] != RegionData.DAMAGED && r.dataVersion[i] < dataVersion); }
+
+    /** Chunks players spent at least this long near. */
+    public long[] visited(int seconds) { return where("visited " + seconds, (r, i) -> r.seconds[i] >= seconds); }
+
+    /** Disk space of the whole dimension. */
+    public long kilobytes() {
+        if (kilobytes < 0) kilobytes = kilobytes(existing);
+        return kilobytes;
     }
 
     /** Disk space of a set of chunks. */

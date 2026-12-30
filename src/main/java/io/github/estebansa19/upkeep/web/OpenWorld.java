@@ -18,9 +18,11 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** The world the page shows. What Upkeep stores about it goes to its own folder, never into the world. */
@@ -36,6 +38,7 @@ final class OpenWorld implements Closeable {
 
     private final Object checking = new Object();
     private Checked last;
+    private final Map<String, Optional<Integer>> markers = new HashMap<>(); // reading one opens the game's jar
 
     OpenWorld(Path folder, Path data, Signal changed) throws IOException {
         world = World.open(folder);
@@ -74,7 +77,7 @@ final class OpenWorld implements Closeable {
         for (Dimension d : world.dimensions) facts.add(scan.facts(d));
         synchronized (checking) {
             if (last == null || !last.version().equals(version) || !last.facts().equals(facts) || !last.keep().equals(keep))
-                last = new Checked(version, facts, keep, Check.run(scan, keep, new Check.Target(version, GameVersions.blendingMarker(version))));
+                last = new Checked(version, facts, keep, Check.run(scan, keep, new Check.Target(version, markers.computeIfAbsent(version, v -> Optional.ofNullable(GameVersions.blendingMarker(v))).orElse(null))));
             return last.report();
         }
     }

@@ -51,7 +51,10 @@ export class Chunks {
     return n;
   }
 
-  equals(other) { return this.size === other.size && this.shared(other) === this.size; }
+  equals(other) {
+    const within = (a, b) => [...a.regions].every(([key, region]) => b.regions.has(key) ? region.every((v, i) => v === b.regions.get(key)[i]) : !region.some(Boolean));
+    return within(this, other) && within(other, this);
+  }
 
   /** {x1, z1, x2, z2} in chunks, both ends included; null when empty. */
   get bounds() {
