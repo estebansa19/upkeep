@@ -16,7 +16,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - run: bash build.sh
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: java build.java
       - uses: actions/upload-artifact@v7
         with:
           name: upkeep-jar
@@ -30,8 +33,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - run: ./build.ps1 -Package
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: java build.java --package
+      - name: Start the packaged app
         shell: pwsh
+        run: ./tools/try-app.ps1
       - uses: actions/upload-artifact@v7
         with:
           name: upkeep-windows
