@@ -43,10 +43,10 @@ export class Page {
     return page;
   }
 
-  async #start(url, { width = 1360, height = 860, dark = true }) {
+  async #start(url, { width = 1360, height = 860, dark = true, flags = [] }) {
     this.#profile = await mkdtemp(join(tmpdir(), 'upkeep-chrome-'));
     this.#process = spawn(findBrowser(), ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${this.#profile}`, '--no-first-run', '--no-sandbox',
-      '--force-color-profile=srgb', `--window-size=${width},${height}`, 'about:blank'], { stdio: 'ignore' });
+      '--force-color-profile=srgb', `--window-size=${width},${height}`, ...flags, 'about:blank'], { stdio: 'ignore' });
     const portFile = join(this.#profile, 'DevToolsActivePort');
     const port = await until('the browser', async () => existsSync(portFile) && (await readFile(portFile, 'utf8')).split('\n')[0], 90); // the first start on a new machine is slow
     const target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page');
