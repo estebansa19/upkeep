@@ -51,10 +51,12 @@ export class Page {
     const port = await until('the browser', async () => existsSync(portFile) && (await readFile(portFile, 'utf8')).split('\n')[0], 90); // the first start on a new machine is slow
     const target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page');
     await this.#connect(target.webSocketDebuggerUrl);
-    await this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await this.resize(width, height);
     await this.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
     await this.send('Page.navigate', { url });
   }
+
+  resize(width, height) { return this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }); }
 
   async #connect(address) {
     this.#socket = new WebSocket(address);

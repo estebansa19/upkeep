@@ -13,107 +13,115 @@
 <body>
 
 <main id="start" class="start" hidden>
-  <header>
-    <img src="favicon.svg" alt="" width="52" height="52">
-    <h1>Keep what you built. Regenerate the rest.</h1>
-    <p>Pick a world. Upkeep finds your builds and makes a new copy of the world where all other land is fresh.
-      Your original world is never changed.</p>
-  </header>
-  <input id="worldSearch" type="search" placeholder="Search your worlds" aria-label="Search your worlds" autocomplete="off" hidden>
+  <p class="brand"><img src="favicon.svg" alt="" width="28" height="28">Upkeep</p>
+  <h1>Which world?</h1>
+  <p class="lead">You get a copy where everything you built stays and Minecraft generates the rest again. The world you pick isn't changed.</p>
+  <input id="worldSearch" type="search" placeholder="Search" aria-label="Search your worlds" autocomplete="off" hidden>
   <div id="worlds" class="worlds" aria-live="polite"></div>
   <form id="openFolder" class="open-folder">
-    <label for="folder">Not in the list? Paste the path of the world's folder</label>
+    <label for="folder">Somewhere else? Paste the path of the world's folder.</label>
     <div><input id="folder" autocomplete="off" spellcheck="false"><button>Open</button></div>
   </form>
-  <footer>Upkeep {{VERSION}} · Not an official Minecraft product</footer>
+  <footer>Upkeep {{VERSION}}. Not an official Minecraft product.</footer>
 </main>
 
 <div id="app" class="app" hidden>
   <aside class="panel">
     <header class="world">
-      <button id="otherWorld" class="icon" title="Choose another world" aria-label="Choose another world"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" class="line"/></svg></button>
-      <div><h1 id="worldName"></h1><p id="worldVersion"></p></div>
-      <button id="helpButton" class="icon" title="Help" aria-label="Help">?</button>
+      <button id="otherWorld" class="quiet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" class="line"/></svg>Worlds</button>
+      <button id="helpButton" class="quiet">Help</button>
+      <h1 id="worldName"></h1>
     </header>
-    <nav id="dimensions" class="tabs" role="tablist" aria-label="Dimensions"></nav>
-    <label class="switch-row"><span><b id="regenerateLabel"></b><small id="regenerateHint"></small></span><input id="regenerate" type="checkbox" role="switch"></label>
+    <nav id="dimensions" class="tabs" aria-label="Dimensions"></nav>
     <section id="placesSection" class="places">
       <div class="section-head">
-        <h2>Places to keep <span id="placeCount" class="count"></span></h2>
-        <button id="moreButton" class="icon" title="More options" aria-label="More options" aria-expanded="false" aria-controls="more"><svg viewBox="0 0 24 24"><path d="M5 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm7 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm7 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg></button>
+        <h2>Places that stay <span id="placeCount" class="count"></span></h2>
+        <button id="moreButton" class="quiet" aria-expanded="false" aria-controls="more">Options</button>
       </div>
       <div id="more" class="more" hidden>
-        <label>Extra chunks around each place <select id="margin"></select></label>
-        <div>
+        <label>Chunks to keep around each place <select id="margin"></select></label>
+        <div class="buttons">
           <button id="keepAll">Keep everything</button><button id="keepNone">Keep nothing</button>
           <button id="importButton">Import selection</button><button id="exportButton">Export selection</button>
+          <button id="copyDimension"></button>
         </div>
-        <small>Selection files work in MCA Selector too.</small>
         <input id="importFile" type="file" accept=".csv,.txt" hidden>
       </div>
-      <div id="handMade" class="notice" hidden>You changed this by hand, so new builds are not added by themselves.
-        <button id="followAgain" class="link">Go back to the suggestions</button></div>
-      <div id="places" class="place-list"></div>
+      <div id="scroller" class="scroller">
+        <div id="places"></div>
+        <p id="handMade" class="hand-made" hidden>Changed by you, so new builds aren't added on their own. <button id="followAgain" class="link">Use the suggestions</button></p>
+        <div id="notes" class="notes" hidden></div>
+      </div>
     </section>
-    <section id="untouched" class="untouched" hidden></section>
+    <section id="untouched" class="untouched" hidden><p id="untouchedText"></p><button id="regenerateDimension"></button></section>
     <footer class="summary">
-      <div id="sizes" class="sizes"><div class="meter" aria-hidden="true"><i id="meterFill"></i></div><p id="sizeText"></p></div>
-      <details id="checks" class="checks"><summary id="checkSummary"></summary><div id="issues"></div></details>
+      <div id="reading" class="reading"><progress id="readingBar" max="1" aria-label="Reading the world"></progress></div>
+      <div id="checkSummary" class="check" role="status"></div>
+      <p id="sizeText" class="muted"></p>
       <button id="createButton" class="primary" disabled>Create new world</button>
     </footer>
   </aside>
 
+  <div class="tools" role="toolbar" aria-label="Map tools">
+    <div class="group" aria-label="What dragging does">
+      <button data-mode="move" title="Move the map (M)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l3.5 3.5H13V11h5.5V8.5L22 12l-3.5 3.5V13H13v5.5h2.5L12 22l-3.5-3.5H11V13H5.5v2.5L2 12l3.5-3.5V11H11V5.5H8.5z"/></svg>Move</button>
+      <button data-mode="keep" title="Paint land that stays (K)"><i class="swatch keep"></i>Keep</button>
+      <button data-mode="regenerate" title="Paint land that is generated again (R)"><i class="swatch regenerate"></i>Regenerate</button>
+    </div>
+    <div class="group">
+      <button id="undo" title="Undo (Ctrl+Z)" aria-label="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5 3.5 9.5 8 14M4 9.5h10a5.5 5.5 0 0 1 0 11h-3" class="line"/></svg></button>
+      <button id="redo" title="Redo (Ctrl+Y)" aria-label="Redo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5l4.5 4.5L16 14M20 9.5H10a5.5 5.5 0 0 0 0 11h3" class="line"/></svg></button>
+    </div>
+    <div id="brushes" class="group brushes" aria-label="Brush size" hidden>
+      <button data-brush="1" title="1 chunk" aria-label="Brush of 1 chunk"><i></i></button><button data-brush="3" title="3 by 3 chunks" aria-label="Brush of 3 by 3 chunks"><i></i></button>
+      <button data-brush="7" title="7 by 7 chunks" aria-label="Brush of 7 by 7 chunks"><i></i></button><button data-brush="15" title="15 by 15 chunks" aria-label="Brush of 15 by 15 chunks"><i></i></button>
+      <button data-brush="box" title="Drag a rectangle (Shift)">Rectangle</button>
+    </div>
+    <button id="timeView" class="push" aria-pressed="false" title="Show where players spent time (T)">Time spent</button>
+    <form id="goTo"><input id="goToInput" placeholder="Go to x, z" aria-label="Go to coordinates x, z" autocomplete="off" spellcheck="false"></form>
+    <div class="group">
+      <button id="zoomOut" title="Zoom out (-)" aria-label="Zoom out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" class="line"/></svg></button>
+      <button id="zoomIn" title="Zoom in (+)" aria-label="Zoom in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" class="line"/></svg></button>
+      <button id="fitPlaces" title="Show all your places (F)" aria-label="Show all your places"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" class="line"/></svg></button>
+    </div>
+  </div>
+
   <section class="map-area" aria-label="Map">
     <canvas id="map" tabindex="0" aria-label="Map of the world. Arrow keys move it, plus and minus zoom."></canvas>
-    <div class="tools" role="toolbar" aria-label="Map tools">
-      <div class="modes" role="radiogroup" aria-label="What dragging does">
-        <button data-mode="move" role="radio" title="Move the map (M)"><svg viewBox="0 0 24 24"><path d="M12 2l3.5 3.5H13V11h5.5V8.5L22 12l-3.5 3.5V13H13v5.5h2.5L12 22l-3.5-3.5H11V13H5.5v2.5L2 12l3.5-3.5V11H11V5.5H8.5z"/></svg>Move</button>
-        <button data-mode="keep" role="radio" title="Paint land to keep (K)"><i class="swatch keep"></i>Keep</button>
-        <button data-mode="regenerate" role="radio" title="Paint land to regenerate (R)"><i class="swatch regenerate"></i>Regenerate</button>
-      </div>
-      <div id="brushes" class="brushes" role="radiogroup" aria-label="Brush size" title="Brush size ([ and ])" hidden>
-        <button data-brush="1" role="radio">1</button><button data-brush="3" role="radio">3</button><button data-brush="7" role="radio">7</button><button data-brush="15" role="radio">15</button>
-      </div>
-      <div class="group">
-        <button id="undo" title="Undo (Ctrl+Z)" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M12.5 8c-2.6 0-5 1-6.9 2.6L2 7v9h9l-3.6-3.6A8 8 0 0 1 20.2 16l2.4-.8A10.5 10.5 0 0 0 12.5 8z"/></svg></button>
-        <button id="redo" title="Redo (Ctrl+Y)" aria-label="Redo"><svg viewBox="0 0 24 24"><path d="M18.4 10.6A10.5 10.5 0 0 0 1.4 15.2l2.4.8A8 8 0 0 1 16.6 12.4L13 16h9V7z"/></svg></button>
-      </div>
-    </div>
-    <div class="view" role="toolbar" aria-label="Map view">
-      <button id="timeView" aria-pressed="false" title="Show where players spent time (T)"><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm1 4v4.5l3.5 2-1 1.7L11 12.7V7z"/></svg>Time spent</button>
-      <form id="goTo"><input id="goToInput" placeholder="Go to x z" aria-label="Go to coordinates x z" autocomplete="off" spellcheck="false"></form>
-    </div>
-    <div class="zoom">
-      <button id="zoomIn" title="Zoom in (+)" aria-label="Zoom in">+</button><button id="zoomOut" title="Zoom out (-)" aria-label="Zoom out">−</button>
-      <button id="fitPlaces" title="Show all your places (F)" aria-label="Show all your places"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" class="line"/></svg></button>
-    </div>
-    <div id="legend" class="legend"></div>
-    <div id="position" class="position"></div>
-    <div id="card" class="card" hidden></div>
     <div id="locked" class="locked" role="status" hidden>Minecraft has this world open. Close it before you create the new one.</div>
+    <div id="card" class="card" hidden></div>
   </section>
+
+  <div class="status-bar">
+    <div id="legend" class="legend"></div>
+    <span id="hint" class="hint"></span>
+    <span id="spot" class="spot"></span>
+    <span id="position" class="position"></span>
+    <div id="scale" class="scale" aria-hidden="true"><i></i><span></span></div>
+  </div>
 </div>
 
 <dialog id="createDialog" aria-labelledby="createTitle"></dialog>
 <dialog id="helpDialog" aria-labelledby="helpTitle">
-  <form method="dialog"><button class="icon close" aria-label="Close">✕</button></form>
-  <h2 id="helpTitle">How Upkeep works</h2>
-  <p>Minecraft generates each chunk only once. Upkeep writes a copy of your world that has only the land you keep. The next time
-    you go near the rest, Minecraft generates it again with your current version: same seed, new biomes and structures.</p>
-  <h3>On the map</h3>
+  <h2 id="helpTitle">How it works</h2>
+  <p>Minecraft generates each chunk once and then keeps it. Upkeep writes a copy of your world with only the chunks you keep. When you walk past
+    them, Minecraft generates the land that is missing with your current version: same seed, new biomes and structures.</p>
+  <h3>Change what stays</h3>
   <ul>
-    <li><i class="swatch keep"></i> <b>Bright, with a green line</b>: stays exactly as it is.</li>
-    <li><i class="swatch regenerate"></i> <b>Dark</b>: is generated again.</li>
-    <li>Click a place or any chunk to see what is there, and to keep or regenerate it.</li>
-    <li>To change more at once, choose <b>Keep</b> or <b>Regenerate</b> above the map and paint. Hold <kbd>Shift</kbd> to drag a rectangle.</li>
+    <li>Untick a place in the list, or click its sign on the map.</li>
+    <li>Click any chunk to see what is in it.</li>
+    <li>Choose <b>Keep</b> or <b>Regenerate</b> above the map and paint. The right mouse button still moves the map.</li>
   </ul>
-  <h3>Keys</h3>
-  <p class="keys"><span><kbd>M</kbd> <kbd>K</kbd> <kbd>R</kbd> move, keep, regenerate</span><span><kbd>[</kbd> <kbd>]</kbd> brush size</span>
-    <span><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd> undo, redo</span><span><kbd>Space</kbd> or right mouse button: drag the map</span>
-    <span><kbd>+</kbd> <kbd>-</kbd> zoom</span><span><kbd>F</kbd> all places</span><span><kbd>T</kbd> time spent</span></p>
   <h3>What Upkeep can't see</h3>
-  <p>It recognizes placed blocks, storage, pets, villagers you traded with, beds and portals. It can't recognize digging or landscaping.
-    When you spent an hour or more somewhere that isn't kept, it tells you before the new world is written.</p>
+  <p>It finds placed blocks, storage, pets, villagers you traded with, beds and portals. It doesn't recognize digging or landscaping, so it tells you where you
+    spent an hour or more without building.</p>
+  <h3>Keys</h3>
+  <dl class="keys">
+    <div><dt><kbd>M</kbd> <kbd>K</kbd> <kbd>R</kbd></dt><dd>Move, keep, regenerate</dd></div><div><dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Brush size</dd></div>
+    <div><dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd></div><div><dt><kbd>Ctrl</kbd> <kbd>Y</kbd></dt><dd>Redo</dd></div>
+    <div><dt><kbd>F</kbd></dt><dd>Show all places</dd></div><div><dt><kbd>T</kbd></dt><dd>Time spent</dd></div>
+  </dl>
+  <form method="dialog"><button>Close</button></form>
 </dialog>
 <div id="lost" class="lost" role="alert" hidden><div><h2>Upkeep was closed</h2><p>Your choices are saved. Start Upkeep again to continue.</p></div></div>
 <div id="toast" class="toast" role="status" hidden></div>

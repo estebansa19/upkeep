@@ -15,6 +15,13 @@ export function duration(minutes) {
   return minutes % 60 && hours < 10 ? `${hours} h ${minutes % 60} min` : count(hours, 'hour');
 }
 
+/** What is left of something that did `done` of `total` in so many milliseconds; null when it is too early to tell. */
+export function timeLeft(done, total, milliseconds) {
+  if (milliseconds < 4000 || done < total * 0.02 || done >= total) return null;
+  const seconds = milliseconds / done * (total - done) / 1000;
+  return seconds < 60 ? 'less than a minute left' : `about ${count(Math.ceil(seconds / 60), 'minute')} left`;
+}
+
 export function ago(time, now = Date.now()) {
   const days = Math.floor((now - time) / 86_400_000);
   if (!time) return 'never played';
@@ -24,11 +31,16 @@ export function ago(time, now = Date.now()) {
   return days < 730 ? `played ${Math.round(days / 30.4)} months ago` : `played ${Math.round(days / 365)} years ago`;
 }
 
+export const sentence = (text) => text[0].toUpperCase() + text.slice(1);
+
 export const position = (x, z) => `${Math.round(x)}, ${Math.round(z)}`;
 
+/** A dimension's name inside a sentence. */
+export const nameInText = ({ label }) => (label === 'Overworld' || label === 'Nether' ? `the ${label}` : label.replace(/^The /, 'the '));
+
 const TITLES = {
-  HOME: 'Home', SPAWN: 'World spawn', STORAGE: 'Storage', VILLAGERS: 'Villagers', FARM: 'Farm in a structure', END_ISLAND: 'End island',
-  BUILD: 'Build', PORTAL: 'Portal', ANIMALS: 'Pets and animals', PLAYER: 'Where a player is', HANGOUT: 'Where you spent time',
+  HOME: 'Home', SPAWN: 'World spawn', STORAGE: 'Storage', VILLAGERS: 'Villagers', FARM: 'Farm', END_ISLAND: 'End island',
+  BUILD: 'Build', PORTAL: 'Portal', ANIMALS: 'Animals', PLAYER: 'Player', HANGOUT: 'Time spent here',
 };
 export const title = (place) => TITLES[place.kind] ?? 'Place';
 

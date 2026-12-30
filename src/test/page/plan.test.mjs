@@ -25,6 +25,18 @@ test('painting is one step to undo, and land that never existed is left alone', 
   assert.ok(p.keep.has(40, 1) && !p.keep.has(1, 1));
 });
 
+test('what was painted by hand can be brought back after the suggestions replaced it', () => {
+  const { p } = plan(), suggested = { keep: masks([1, 1], [2, 1], [3, 1]), places: [house, farm], regenerate: true, margin: 1 };
+  p.change(() => p.paint(40, 1, true));
+  p.load(suggested, { undoable: true });
+  assert.ok(p.automatic && !p.keep.has(40, 1));
+  p.undo();
+  assert.ok(!p.automatic && p.keep.has(40, 1));
+  p.load({ ...suggested, keep: masks([1, 1], [2, 1], [3, 1], [40, 1]) }, { undoable: true });
+  p.undo();
+  assert.ok(!p.keep.has(40, 1), 'the same selection again is not a step');
+});
+
 test('a stroke that changes nothing is not a step', () => {
   const { p, changes } = plan();
   p.change(() => p.paint(1, 1, true));

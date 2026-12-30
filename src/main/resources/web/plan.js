@@ -21,16 +21,21 @@ export class Plan {
   /** onChange gets the keys of the regions that changed. */
   constructor(onChange) { this.#onChange = onChange; }
 
-  /** Takes over what the program answered. */
-  load({ keep, places, regenerate, margin }) {
+  /** Takes over what the program answered. With `undoable`, what was kept until now can be brought back. */
+  load({ keep, places, regenerate, margin }, { undoable = false } = {}) {
+    const before = this.keep;
     this.keep = Chunks.from(keep);
     this.places = places.map((p) => ({ ...p, core: Chunks.from(p.core), area: Chunks.from(p.area) }));
     Object.assign(this, { regenerate, margin });
     this.#suggested = new Chunks();
     for (const place of this.places) place.area.forEach((cx, cz) => this.#suggested.set(cx, cz, true));
     this.automatic = this.keep.equals(this.#suggested);
-    this.#undo = [];
     this.#redo = [];
+    if (!undoable) this.#undo = [];
+    else if (!before.equals(this.keep)) {
+      const keys = [...new Set([...before.regions.keys(), ...this.keep.regions.keys()])];
+      this.#undo.push({ before: masks(before, keys), after: masks(this.keep, keys) });
+    }
   }
 
   /** Changes chunks inside `edit`; everything it does is one step to undo. */
@@ -65,7 +70,7 @@ export class Plan {
     const before = this.#before;
     this.#before = null;
     if (!before?.size) return;
-    this.#undo.push({ before, after: this.#masks(before.keys()) });
+    this.#undo.push({ before, after: masks(this.keep, [...before.keys()]) });
     this.#redo = [];
     this.#changed(before.keys());
   }
@@ -88,8 +93,6 @@ export class Plan {
     this.#onChange([...keys]);
   }
 
-  #masks(keys) { return new Map([...keys].map((key) => [key, (this.keep.regions.get(key) ?? EMPTY).slice()])); }
-
   /** Regions as the program wants them: {"rx,rz": base64}. */
   encoded(keys) { return Object.fromEntries([...keys].map((key) => [key, encode(this.keep.regions.get(key) ?? EMPTY)])); }
 
@@ -99,3 +102,5 @@ export class Plan {
     return kept === 0 ? 'lost' : kept === place.core.size ? 'kept' : 'partly';
   }
 }
+
+const masks = (chunks, keys) => new Map(keys.map((key) => [key, (chunks.regions.get(key) ?? EMPTY).slice()]));
