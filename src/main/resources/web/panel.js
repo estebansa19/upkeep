@@ -14,6 +14,9 @@ export class Panel {
   #actions;
   #tiles;
   #rows = []; // { place, row, tick, facts }
+  #listed = null; // the dimension the rows are about
+  #all = false; // more than the first ones are shown
+  #late = false; // the list has to change, but the mouse is on it
   #thumbnails;
 
   constructor(app, tiles, actions) {
@@ -23,6 +26,7 @@ export class Panel {
     this.#thumbnails = new IntersectionObserver((seen) => seen.filter((s) => s.isIntersecting).forEach((s) => this.#drawPicture(s.target)), { root: $('scroller'), rootMargin: '200px' });
     $('margin').append(...Array.from({ length: 9 }, (_, i) => element('option', { value: i }, i)));
     $('margin').addEventListener('change', () => actions.setMargin(Number($('margin').value)));
+    $('places').addEventListener('pointerleave', () => { if (this.#late) { this.#listPlaces(); this.updatePlaces(); } });
     $('copyDimension').addEventListener('click', () => { this.#showOptions(false); actions.setRegenerate(false); });
     $('regenerateDimension').addEventListener('click', () => actions.setRegenerate(true));
     $('createButton').addEventListener('click', actions.create);
@@ -53,18 +57,24 @@ export class Panel {
     $('regenerateDimension').textContent = `Regenerate ${name}`;
     $('regenerateDimension').disabled = !d.ready;
     $('copyDimension').textContent = `Copy ${name} as it is`;
-    this.#listPlaces();
+    if (this.#listed !== d) this.#all = false;
+    const samePlaces = this.#rows.every((r, i) => r.place === d.plan.places[i]);
+    this.#late = this.#listed === d && !samePlaces && $('places').matches(':hover'); // nothing moves under the mouse
+    if (!this.#late) this.#listPlaces();
     this.updatePlaces();
   }
 
   // ---- places
 
-  #listPlaces(all = false) {
-    const { current: d } = this.#app, places = d.plan.places, shown = all ? places : places.slice(0, FIRST_PLACES);
+  #listPlaces() {
+    const { current: d } = this.#app, places = d.plan.places, shown = this.#all ? places : places.slice(0, FIRST_PLACES);
+    const known = new Map(this.#listed === d ? this.#rows.map((r) => [r.place, r]) : []);
     this.#thumbnails.disconnect();
-    this.#rows = shown.map((place) => this.#row(place));
+    this.#rows = shown.map((place) => known.get(place) ?? this.#row(place));
+    this.#listed = d;
+    this.#late = false;
     fill($('places'), ...this.#rows.map((r) => r.row),
-      shown.length < places.length && element('button', { class: 'link', onclick: () => { this.#listPlaces(true); this.updatePlaces(); } }, `Show ${places.length - shown.length} more`),
+      shown.length < places.length && element('button', { class: 'link', onclick: () => { this.#all = true; this.#listPlaces(); this.updatePlaces(); } }, `Show ${places.length - shown.length} more`),
       !d.ready && element('p', { class: 'empty' }, 'Looking for what you built…'),
       d.ready && !places.length && element('p', { class: 'empty' }, 'Nothing here looks built. To keep some land anyway, choose Keep above the map and paint it.'));
     this.#rows.forEach((r) => this.#thumbnails.observe(r.row));
@@ -85,16 +95,17 @@ export class Panel {
     this.#thumbnails.unobserve(row);
     const { place } = this.#rows.find((r) => r.row === row), box = place.area.bounds, { current: d } = this.#app;
     const blocks = Math.min(1024, Math.max(96, 16 * Math.max(box.x2 - box.x1 + 1, box.z2 - box.z1 + 1)));
-    drawThumbnail(row.querySelector('canvas'), this.#tiles, d.key, d.plan.exists.regions, { x: place.x, z: place.z, blocks });
+    drawThumbnail(row.querySelector('canvas'), this.#tiles, this.#app.world.id, d, { x: place.x, z: place.z, blocks });
   }
 
   /** Brings ticks and counts up to date after chunks changed. */
   updatePlaces() {
-    const { plan } = this.#app.current;
+    const { plan, ready } = this.#app.current, current = new Set(plan.places);
     for (const { place, row, tick, facts } of this.#rows) {
       const state = plan.stateOf(place), what = sentence(describe(place).slice(0, 2).join(', '));
       row.dataset.state = state;
       tick.checked = state !== 'lost';
+      tick.disabled = !ready || !current.has(place);
       tick.indeterminate = state === 'partly';
       facts.textContent = state === 'lost' ? `Loses ${what}` : state === 'partly' ? `Only partly kept: ${what}` : what;
     }

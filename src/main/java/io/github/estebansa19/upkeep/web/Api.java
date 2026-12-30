@@ -4,6 +4,7 @@ import io.github.estebansa19.upkeep.create.Check;
 import io.github.estebansa19.upkeep.create.WorldCopy;
 import io.github.estebansa19.upkeep.game.GameVersions;
 import io.github.estebansa19.upkeep.game.ServerJars;
+import io.github.estebansa19.upkeep.job.Signal;
 import io.github.estebansa19.upkeep.job.Task;
 import io.github.estebansa19.upkeep.scan.DimensionFacts;
 import io.github.estebansa19.upkeep.scan.RegionData;
@@ -20,6 +21,7 @@ import io.github.estebansa19.upkeep.world.RecentWorlds;
 import io.github.estebansa19.upkeep.world.WorldFinder;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -49,6 +51,8 @@ final class Api {
     private final RecentWorlds recent;
     private volatile OpenWorld open;
     private volatile Task creation, download;
+    /** Rings when {@link #state} may have changed. */
+    final Signal changed = new Signal();
 
     final Map<String, Handler> routes = new HashMap<>();
 
@@ -62,9 +66,10 @@ final class Api {
         routes.put("GET world", r -> open == null ? Map.of() : describe(open));
         routes.put("POST refresh", r -> Map.of("changed", open != null && open.scan.refresh()));
         routes.put("GET land", this::land);
-        routes.put("GET tile", r -> new File("image/png", Files.readAllBytes(world().scan.tile(dimension(r), r.number("rx"), r.number("rz"), Math.clamp(r.number("level"), 0, 2)))));
+        routes.put("GET tile", r -> new File("image/png", Files.readAllBytes(world().scan.tile(dimension(r), r.number("rx"), r.number("rz"), Math.clamp(r.number("level"), 0, 1)))));
         routes.put("GET chunk", this::chunk);
-        routes.put("GET plan", r -> plan(dimension(r)));
+        routes.put("GET plan", r -> plan(world().plan.view(dimension(r))));
+        routes.put("GET found", r -> plan(world().plan.viewSoFar(dimension(r))));
         routes.put("POST edit", this::edit);
         routes.put("POST follow", this::follow);
         routes.put("POST regenerate", this::regenerate);
@@ -141,9 +146,10 @@ final class Api {
         Path folder = path(r.text("path"));
         if (!World.isWorld(folder) && folder.getParent() != null && World.isWorld(folder.getParent())) folder = folder.getParent(); // somebody pasted level.dat
         if (!World.isWorld(folder)) throw new Bad("There is no Minecraft world in " + folder + " (a world folder has a level.dat)");
-        OpenWorld next = new OpenWorld(folder, data);
+        OpenWorld next = new OpenWorld(folder, data, changed);
         if (open != null) open.close();
         open = next;
+        changed.ring();
         recent.add(next.world.dir);
         return describe(next);
     }
@@ -173,29 +179,34 @@ final class Api {
         m.put("version", w.world.versionName);
         m.put("newName", WorldCopy.freeName(w.world.dir.getParent(), w.world.levelName));
         List<Object> dimensions = new ArrayList<>();
-        for (Dimension d : w.world.dimensions) dimensions.add(Map.of("key", d.key(), "label", d.label(), "regions", d.regions()));
+        for (Dimension d : w.world.dimensions) dimensions.add(Map.of("key", d.key(), "label", d.label(), "regions", d.regions().stream().map(x -> List.of(x.rx(), x.rz())).toList()));
         m.put("dimensions", dimensions);
         return m;
     }
 
     // ------------------------------------------------------------------ the map
 
-    /** What the map needs to know about the regions read since the last time ("from"). */
+    /**
+     * What the map needs to know about the regions read since the last time ("from"), as bytes: the round and the number of regions,
+     * and for each one its x and z, a version, a bit per chunk that exists, the time spent there, and its map with one pixel per chunk.
+     */
     private Object land(Request r) {
         Dimension d = dimension(r);
         WorldScan scan = world().scan;
         int round = scan.progress(d).round();
-        List<Object> regions = new ArrayList<>();
-        for (RegionData region : scan.finishedSince(d, r.number("from"))) {
+        List<RegionData> regions = scan.finishedSince(d, r.number("from"));
+        ByteBuffer out = ByteBuffer.allocate(8 + regions.size() * (12 + 128 + 1024 + 4096)).putInt(round).putInt(regions.size());
+        for (RegionData region : regions) {
             byte[] exists = new byte[128], time = new byte[1024];
             for (int i = 0; i < 1024; i++) {
                 if (region.state[i] == RegionData.NONE) continue;
                 exists[i >> 3] |= (byte) (1 << (i & 7));
-                time[i] = (byte) Math.min(255, Math.round(16 * Math.log(1 + region.seconds[i] / 60.0) / Math.log(2))); // 16 steps per doubling
+                if (region.seconds[i] > 0) time[i] = (byte) Math.min(255, Math.round(16 * Math.log(1 + region.seconds[i] / 60.0) / Math.log(2))); // 16 steps per doubling
             }
-            regions.add(Map.of("rx", region.rx, "rz", region.rz, "exists", base64(exists), "time", base64(time)));
+            out.putInt(region.rx).putInt(region.rz).putInt(Long.hashCode(region.stamp)).put(exists).put(time);
+            for (int argb : region.colors) out.putInt(argb << 8 | argb >>> 24);
         }
-        return Map.of("round", round, "regions", regions);
+        return new File("application/octet-stream", out.array());
     }
 
     private Object chunk(Request r) throws IOException {
@@ -212,8 +223,7 @@ final class Api {
 
     // ------------------------------------------------------------------ what to keep
 
-    private Object plan(Dimension d) throws IOException {
-        Plan.View v = world().plan.view(d);
+    private static Object plan(Plan.View v) {
         List<Object> places = new ArrayList<>();
         for (Place p : v.suggestion().places()) places.add(place(p));
         return Map.of("regenerate", v.regenerate(), "margin", v.margin(), "keep", masks(v.keep()), "places", places);
@@ -241,7 +251,7 @@ final class Api {
 
     private Object follow(Request r) throws IOException {
         world().plan.follow(dimension(r), r.number("margin"));
-        return plan(dimension(r));
+        return plan(world().plan.view(dimension(r)));
     }
 
     private Object regenerate(Request r) throws IOException {
@@ -258,7 +268,7 @@ final class Api {
             throw new Bad(e.getMessage());
         }
         world().plan.choose(d, keep);
-        return plan(d);
+        return plan(world().plan.view(d));
     }
 
     private Object exportSelection(Request r) throws IOException {
@@ -312,7 +322,7 @@ final class Api {
         String version = r.text("version");
         if (!r.yes("acceptEula")) throw new Bad("Accept the Minecraft EULA first");
         servers.acceptEula(version);
-        download = Task.start("server-download", job -> { servers.download(version, job); return version; });
+        download = Task.start("server-download", changed, job -> { servers.download(version, job); return version; });
         return Map.of("id", download.id);
     }
 
@@ -329,7 +339,7 @@ final class Api {
         if (keep.isEmpty()) throw new Bad("Turn on at least one dimension to regenerate. Right now the new world would be the same as this one");
         boolean sharp = r.yes("sharp");
         ServerJars.Ready server = sharp && Check.run(w.scan, keep, target(version)).sharpNeedsServer() ? servers.ready(version) : null;
-        creation = Task.start("create", job -> WorldCopy.run(w.world, new WorldCopy.Options(output, name, keep, sharp, server), job));
+        creation = Task.start("create", changed, job -> WorldCopy.run(w.world, new WorldCopy.Options(output, name, keep, sharp, server), job));
         return Map.of("id", creation.id);
     }
 

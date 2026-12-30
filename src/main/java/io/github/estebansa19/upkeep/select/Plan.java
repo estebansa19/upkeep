@@ -52,6 +52,15 @@ public final class Plan {
         }
     }
 
+    /** The same with what is known so far, while the dimension is still being read. */
+    public View viewSoFar(Dimension d) throws IOException {
+        DimensionFacts facts = scan.factsSoFar(d);
+        Choice c;
+        synchronized (this) { c = choice(d); }
+        Suggestion s = Suggestion.of(facts, c.margin());
+        return new View(c.regenerate(), c.edited() == null, c.margin(), c.edited() == null ? s.keep() : c.edited().copy(), s);
+    }
+
     public synchronized boolean regenerates(Dimension d) throws IOException { return choice(d).regenerate(); }
 
     public synchronized void regenerate(Dimension d, boolean on) throws IOException { put(d, new Choice(on, choice(d).margin(), choice(d).edited())); }

@@ -1,5 +1,7 @@
 package io.github.estebansa19.upkeep;
 
+import io.github.estebansa19.upkeep.region.InflateTest;
+
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -19,7 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Runs every static method of the classes below that takes nothing. No test library needed, so building needs only a JDK. */
 public final class Tests {
-    private static final List<Class<?>> CLASSES = List.of(FormatTest.class, PngTest.class, SelectionTest.class, ScanTest.class, SuggestionTest.class,
+    private static final List<Class<?>> CLASSES = List.of(FormatTest.class, InflateTest.class, PngTest.class, SelectionTest.class, ScanTest.class, SuggestionTest.class,
         CheckTest.class, WorldCopyTest.class, SharpBordersTest.class, GameTest.class, WebTest.class, MainTest.class);
 
     private static Path temp;
@@ -31,6 +33,7 @@ public final class Tests {
         CLASSES.parallelStream().forEach(c -> Arrays.stream(c.getDeclaredMethods()).filter(Tests::isTest).sorted(Comparator.comparing(Method::getName)).forEach(m -> {
             String name = c.getSimpleName() + "." + m.getName();
             try {
+                m.setAccessible(true); // also in other packages
                 m.invoke(null);
                 passed.incrementAndGet();
                 System.out.println("PASS " + name);
@@ -74,9 +77,9 @@ public final class Tests {
 
     // ------------------------------------------------------------------ checks
 
-    static void check(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
+    public static void check(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
 
-    static void same(Object expected, Object actual, String what) {
+    public static void same(Object expected, Object actual, String what) {
         if (!Objects.equals(expected, actual)) throw new AssertionError(what + ": expected " + expected + " but got " + actual);
     }
 

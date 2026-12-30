@@ -13,6 +13,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Base64;
@@ -42,6 +43,10 @@ final class WebTest {
         HttpResponse<String> send(String method, String route, Map<String, Object> body) throws Exception {
             HttpRequest.BodyPublisher content = body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(Json.write(body));
             return http.send(HttpRequest.newBuilder(URI.create(server.url() + "api/" + route)).header("X-Upkeep-Token", token).method(method, content).build(), HttpResponse.BodyHandlers.ofString());
+        }
+
+        byte[] bytes(String route) throws Exception {
+            return http.send(HttpRequest.newBuilder(URI.create(server.url() + "api/" + route)).header("X-Upkeep-Token", token).build(), HttpResponse.BodyHandlers.ofByteArray()).body();
         }
 
         Map<String, Object> get(String route) throws Exception { return ok(send("GET", route, null)); }
@@ -94,7 +99,11 @@ final class WebTest {
         Map<String, Object> opened = page.post("open", "path", w.dir);
         same("Test World (regenerated)", opened.get("newName"), "suggested name");
         page.waitFor(WebTest::isRead);
-        same(4, list(page.get("land?dimension=overworld&from=0"), "regions").size(), "regions of the map");
+        ByteBuffer land = ByteBuffer.wrap(page.bytes("land?dimension=overworld&from=0"));
+        same(1, land.getInt(), "the first round");
+        same(4, land.getInt(), "regions of the map");
+        same(4 * (12 + 128 + 1024 + 4096), land.remaining(), "x, z, version, chunks, time and map of each");
+        same(8, page.bytes("land?dimension=overworld&from=4").length, "nothing twice");
         Map<String, Object> plan = page.get("plan?dimension=overworld");
         same(true, plan.get("regenerate"), "ready without a click");
         same(2, list(plan, "places").size(), "house and chest");

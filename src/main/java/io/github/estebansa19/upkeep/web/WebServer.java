@@ -31,6 +31,11 @@ public final class WebServer {
     private static final Map<String, String> TYPES = Map.of("html", "text/html; charset=utf-8", "js", "text/javascript; charset=utf-8",
         "css", "text/css; charset=utf-8", "svg", "image/svg+xml");
 
+    /** Milliseconds between two looks at what doesn't announce itself, like Minecraft opening the world. */
+    private static final int LOOK_AGAIN = 200;
+    /** While a world is read or written there is something new all the time. */
+    private static final int SHORTEST_PAUSE = 15;
+
     private final Api api;
     private final String token = newToken();
     private final AtomicInteger openPages = new AtomicInteger();
@@ -106,12 +111,14 @@ public final class WebServer {
         openPages.incrementAndGet();
         try (OutputStream out = ex.getResponseBody()) {
             String last = "";
-            for (int quiet = 0; ; Thread.sleep(200)) {
+            long changes = 0;
+            for (int quiet = 0; ; changes = api.changed.await(changes, LOOK_AGAIN)) {
                 String now = Json.write(api.state());
                 if (!now.equals(last)) out.write(bytes("data: " + now + "\n\n"));
                 else if (++quiet % 10 == 0) out.write(bytes(":\n\n")); // fails once the page is gone
                 last = now;
                 out.flush();
+                Thread.sleep(SHORTEST_PAUSE);
             }
         } catch (IOException | InterruptedException pageClosed) {
             // that's how it ends

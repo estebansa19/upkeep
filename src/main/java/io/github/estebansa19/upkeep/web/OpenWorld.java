@@ -1,6 +1,7 @@
 package io.github.estebansa19.upkeep.web;
 
 import io.github.estebansa19.upkeep.game.GameVersions;
+import io.github.estebansa19.upkeep.job.Signal;
 import io.github.estebansa19.upkeep.render.BlockColors;
 import io.github.estebansa19.upkeep.scan.WorldScan;
 import io.github.estebansa19.upkeep.select.Plan;
@@ -24,12 +25,12 @@ final class OpenWorld implements Closeable {
     final WorldScan scan;
     final Plan plan;
 
-    OpenWorld(Path folder, Path data) throws IOException {
+    OpenWorld(Path folder, Path data, Signal changed) throws IOException {
         world = World.open(folder);
         Path own = data.resolve("worlds").resolve(world.dir.getFileName().toString().replaceAll("[^A-Za-z0-9 _.-]", "_").trim() + "-" + hash(world.dir));
         Path jar = GameVersions.findClientJar(world.versionName);
         BlockColors colors = jar == null ? BlockColors.builtIn() : BlockColors.fromClientJar(jar, data.resolve("colors"));
-        scan = new WorldScan(world, own.resolve("cache"), colors);
+        scan = new WorldScan(world, own.resolve("cache"), colors, changed);
         plan = new Plan(own.resolve("selections"), scan);
         scan.start();
     }

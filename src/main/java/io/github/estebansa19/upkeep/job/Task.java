@@ -14,15 +14,20 @@ public final class Task {
     private static final AtomicInteger started = new AtomicInteger();
 
     public final int id = started.incrementAndGet();
-    private final Job job = new Job();
+    private final Signal changed;
+    private final Job job;
     private volatile boolean running = true;
     private volatile Object result;
     private volatile String error;
 
-    private Task() {}
+    private Task(Signal changed) {
+        this.changed = changed;
+        this.job = new Job(changed);
+    }
 
-    public static Task start(String name, Work work) {
-        Task task = new Task();
+    /** {@code changed} rings whenever the state does. */
+    public static Task start(String name, Signal changed, Work work) {
+        Task task = new Task(changed);
         Thread thread = new Thread(() -> task.run(work), name);
         thread.setDaemon(true);
         thread.start();
@@ -38,6 +43,7 @@ public final class Task {
             error = e.getMessage() == null ? e.toString() : e.getMessage();
         } finally {
             running = false;
+            changed.ring();
         }
     }
 

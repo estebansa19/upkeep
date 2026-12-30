@@ -6,7 +6,8 @@ export const url = (route, params = {}) => `/api/${route}?${new URLSearchParams(
 
 async function send(route, params, options) {
   const response = await fetch(`/api/${route}?${new URLSearchParams(params)}`, { ...options, headers: { 'X-Upkeep-Token': token } });
-  const answer = response.headers.get('content-type')?.includes('json') ? await response.json() : await response.text();
+  const type = response.headers.get('content-type') ?? '';
+  const answer = await (type.includes('json') ? response.json() : type.includes('octet-stream') ? response.arrayBuffer() : response.text());
   if (!response.ok) throw new Error(answer.error ?? answer);
   return answer;
 }

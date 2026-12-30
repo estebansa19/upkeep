@@ -8,11 +8,13 @@ import io.github.estebansa19.upkeep.scan.DimensionFacts;
 import io.github.estebansa19.upkeep.scan.RegionData;
 import io.github.estebansa19.upkeep.scan.WorldScan;
 import io.github.estebansa19.upkeep.select.ChunkSet;
+import io.github.estebansa19.upkeep.world.Dimension;
 
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.List;
 
 import static io.github.estebansa19.upkeep.TestWorld.list;
@@ -162,6 +164,63 @@ final class ScanTest {
         }
     }
 
+    /** The cache of the Overworld, after a scan of a world with something in two regions. */
+    private static Path cacheOf(TestWorld w) throws Exception {
+        w.chunk(0, 0).filledChest(100);
+        w.chunk(40, 0).filledChest(100);
+        Path cache = Tests.folder();
+        try (WorldScan scan = new WorldScan(w.write(), cache, BlockColors.builtIn())) { scan.facts(scan.world.dimension("overworld")); }
+        return cache.resolve("overworld").resolve("regions.dat");
+    }
+
+    private static List<Integer> chests(TestWorld w, Path cache, BlockColors colors) throws Exception {
+        try (WorldScan scan = new WorldScan(w.write(), cache.getParent().getParent(), colors)) {
+            return scan.facts(scan.world.dimension("overworld")).regions.stream().map(r -> r.filledContainers[0] + r.filledContainers[8]).toList();
+        }
+    }
+
+    static void aDamagedCacheIsReadAsFarAsItGoes() throws Exception {
+        TestWorld w = new TestWorld();
+        Path cache = cacheOf(w);
+        byte[] whole = Files.readAllBytes(cache);
+        for (int length : new int[] { 0, 5, 8, 12, whole.length / 2, whole.length - 1 }) {
+            Files.write(cache, Arrays.copyOf(whole, length));
+            same(List.of(1, 1), chests(w, cache, BlockColors.builtIn()), "cut off after " + length + " bytes");
+            same(List.of(1, 1), chests(w, cache, BlockColors.builtIn()), "and repaired after " + length + " bytes");
+        }
+        for (int at : new int[] { 0, 9, 13, 200, whole.length - 3 }) {
+            byte[] wrong = whole.clone();
+            wrong[at] ^= 0x55;
+            Files.write(cache, wrong);
+            same(List.of(1, 1), chests(w, cache, BlockColors.builtIn()), "a wrong byte at " + at);
+        }
+    }
+
+    static void theCacheDoesNotGrowWithEveryChange() throws Exception {
+        TestWorld w = new TestWorld();
+        Path cache = cacheOf(w);
+        long size = Files.size(cache), largest = 0;
+        for (int i = 0; i < 5; i++) {
+            w.chunk(3 + i, 3).filledChest(61);
+            w.write();
+            chests(w, cache, BlockColors.builtIn());
+            largest = Math.max(largest, Files.size(cache));
+        }
+        check(largest < size + 5 * size + (4 << 20), "it was " + size + " bytes and became " + largest);
+    }
+
+    static void placesAreKnownBeforeTheWholeWorldIsRead() throws Exception {
+        TestWorld w = new TestWorld();
+        w.chunk(0, 0).filledChest(100);
+        w.chunk(400, 400);
+        try (WorldScan scan = w.scan()) {
+            Dimension d = scan.world.dimension("overworld");
+            DimensionFacts early = scan.factsSoFar(d), all = scan.facts(d);
+            check(early.regions.size() <= all.regions.size(), "never more than there is");
+            same(all.work(), scan.factsSoFar(d).work(), "in the end both are the same");
+        }
+    }
+
     static void mapTilesShowTheSurface() throws Exception {
         TestWorld w = new TestWorld();
         w.chunk(0, 0).blocks(256, "minecraft:water", 61);
@@ -169,8 +228,9 @@ final class ScanTest {
         w.chunk(2, 0).withoutStone();
         try (WorldScan scan = w.scan()) {
             int[] sizes = { 512, 128, 32 };
+            int[] smallest = scan.facts(scan.world.dimension("overworld")).regions.get(0).colors;
             for (int level = 0; level < 3; level++) {
-                Png.Image tile = Png.decode(Files.readAllBytes(scan.tile(scan.world.dimension("overworld"), 0, 0, level)));
+                Png.Image tile = level == 2 ? new Png.Image(32, 32, smallest) : Png.decode(Files.readAllBytes(scan.tile(scan.world.dimension("overworld"), 0, 0, level)));
                 same(sizes[level], tile.width(), "size");
                 int water = tile.argb()[0], stone = tile.argb()[sizes[level] / 32 + 0];
                 check((water & 255) > (water >> 16 & 255), "water is blue: " + Integer.toHexString(water));
