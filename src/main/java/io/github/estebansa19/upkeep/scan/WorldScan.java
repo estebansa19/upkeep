@@ -113,7 +113,6 @@ public final class WorldScan implements Closeable {
                         if (left.decrementAndGet() == 0) read.complete(remember(dimension, r, scanner.finish()));
                     } catch (IOException | RuntimeException | OutOfMemoryError e) {
                         read.completeExceptionally(e);
-                        scanner.close();
                     }
                 });
             }

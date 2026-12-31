@@ -42,8 +42,7 @@ final class RegionScanner {
     private final Blocks blocks;
     private final StructureIndex structureIndex;
     private final RegionData data;
-    private RegionFile terrain; // opened by the first part, like the memory for the map: hundreds of scanners wait for their turn
-    private int[] argb, height;
+    private int[] argb, height; // made by the first part: hundreds of scanners wait for their turn
     private List<List<Piece>> piecesOf;
 
     RegionScanner(Dimension dimension, int rx, int rz, Blocks blocks, StructureIndex structureIndex) {
@@ -53,44 +52,36 @@ final class RegionScanner {
         this.data = new RegionData(rx, rz);
     }
 
-    private synchronized RegionFile open() throws IOException {
-        if (terrain != null) return terrain;
+    private synchronized void makeMap() {
+        if (argb != null) return;
         argb = new int[TILE * TILE];
         height = new int[TILE * TILE];
         Arrays.fill(height, Integer.MIN_VALUE);
         piecesOf = new ArrayList<>(Collections.nCopies(1024, List.of()));
-        return terrain = RegionFile.open(dimension.regionPath("region", data.rx, data.rz));
     }
 
     void scan(int part) throws IOException {
-        RegionFile region = open();
-        for (int i = part * 1024 / PARTS; i < (part + 1) * 1024 / PARTS; i++) {
-            if (!region.has(i)) continue;
-            data.kilobytes[i] += region.kilobytes(i);
-            try {
-                Chunk chunk = new Chunk(data.cx(i), data.cz(i), UNPACKER.get().nbt(region.raw(i), SKIPPED));
-                Block[][] kinds = kinds(chunk);
-                collect(chunk, kinds, i);
-                draw(chunk, kinds, i);
-            } catch (IOException | RuntimeException e) {
-                data.state[i] = RegionData.DAMAGED;
+        makeMap();
+        try (RegionFile region = RegionFile.open(dimension.regionPath("region", data.rx, data.rz))) {
+            for (int i = part * 1024 / PARTS; i < (part + 1) * 1024 / PARTS; i++) {
+                if (!region.has(i)) continue;
+                data.kilobytes[i] += region.kilobytes(i);
+                try {
+                    Chunk chunk = new Chunk(data.cx(i), data.cz(i), UNPACKER.get().nbt(region.raw(i), SKIPPED));
+                    Block[][] kinds = kinds(chunk);
+                    collect(chunk, kinds, i);
+                    draw(chunk, kinds, i);
+                } catch (IOException | RuntimeException e) {
+                    data.state[i] = RegionData.DAMAGED;
+                }
             }
         }
     }
 
     Result finish() throws IOException {
-        close();
         scanEntities();
         addSizes("poi");
         return new Result(data, shaded(argb, height));
-    }
-
-    synchronized void close() {
-        try {
-            if (terrain != null) terrain.close();
-        } catch (IOException e) {
-            // it was only read
-        }
     }
 
     private void scanEntities() throws IOException {
