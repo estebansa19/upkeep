@@ -134,6 +134,10 @@ test('the app', { skip, timeout: 180_000 }, async (t) => {
     const before = await saved();
     await page.click('[data-mode=regenerate]');
     await page.click('[data-brush=box]');
+    await page.run(() => { // the browser gives up what is on its way when the page closes
+      const real = window.fetch;
+      window.fetch = (address, options) => (address.startsWith('/api/edit') ? new Promise(() => {}) : real(address, options));
+    });
     await page.drag([[700, 300], [1100, 600]]);
     await page.send('Page.reload');
     await page.untilText('#checkSummary', /stays|lost/);

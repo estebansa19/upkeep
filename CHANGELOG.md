@@ -21,9 +21,9 @@ One screen instead of three tabs: pick a world, look at what stays, create the n
 - New warnings: builds right next to new land, and places where you spent an hour or more that aren't kept.
 - Much faster: the map and the places show while the world is still being read, reading takes about half the time, and a world
   that was opened before is there in a moment. Changes are checked and new worlds are written in a fraction of the time.
-- Fixed: a change made just after "Use the suggestions" was saved but not shown; nothing you built was found when the disk was full; a
-  change could reach another world that was opened in a second window meanwhile; Minecraft could open the world while it was copied
-  without Upkeep noticing.
+- Fixed: a change made just after "Use the suggestions" was saved but not shown; a change could be lost when the page closed right
+  after it; nothing you built was found when the disk was full; a change could reach another world that was opened in a second
+  window meanwhile; Minecraft could open the world while it was copied without Upkeep noticing.
 - No more `java.desktop`, no server jar of your own (Upkeep downloads the official one), and one build program (`java build.java`).
 - Choices made with 0.1 are still loaded.
 
