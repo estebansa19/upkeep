@@ -146,18 +146,7 @@ async function readNewRegions(d) {
       Object.assign(d, { round, loaded: 0, ready: false });
       if (again) continue;
     }
-    if (d.loaded === 0 && regions.length) {
-      d.plan.exists.regions.clear();
-      d.land.clear();
-      d.since = performance.now();
-      d.lookAt = d.since + 100; // when all of it is known from last time, the final answer is about to come
-    }
-    for (const r of regions) {
-      d.plan.exists.regions.set(r.key, r.exists);
-      d.land.set(r.key, r);
-    }
-    d.loaded += regions.length;
-    if (d === app.current) map.changed(regions.map((r) => r.key));
+    addRegions(d, regions);
     const scan = scanOf(d);
     if (d.ready || scan?.round !== round || d.loaded < scan.done) {
       if (regions.length || (!d.ready && scan?.ready && scan.round === round)) continue; // whoever waits for this needs all of it
@@ -172,6 +161,22 @@ async function readNewRegions(d) {
     }
     return;
   }
+}
+
+/** The first ones of a round replace what was known before. */
+function addRegions(d, regions) {
+  if (d.loaded === 0 && regions.length) {
+    d.plan.exists.regions.clear();
+    d.land.clear();
+    d.since = performance.now();
+    d.lookAt = d.since + 100; // when all of it is known from last time, the final answer is about to come
+  }
+  for (const r of regions) {
+    d.plan.exists.regions.set(r.key, r.exists);
+    d.land.set(r.key, r);
+  }
+  d.loaded += regions.length;
+  if (d === app.current) map.changed(regions.map((r) => r.key));
 }
 
 const askPlan = (d) => get('plan', { dimension: d.key });
@@ -202,7 +207,8 @@ async function lookForPlaces(d) {
     return;
   }
   d.lookAt = Infinity;
-  const { round } = d, since = performance.now(), plan = await get('found', { dimension: d.key }).catch(() => null), now = performance.now();
+  const { round } = d, since = performance.now();
+  const plan = await get('found', { dimension: d.key }).catch(() => null), now = performance.now();
   d.lookAt = now + Math.max(LOOK_AGAIN, TIMES * (now - since));
   if (!plan || d.planned || d.round !== round || app.dimensions.get(d.key) !== d) return;
   d.plan.load(plan);

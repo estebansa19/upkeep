@@ -74,7 +74,8 @@ public final class Check {
         int[] marked = { 0 }, old = { 0 };
         stays.forEachRegion((rx, rz, mask) -> {
             RegionData r = facts.region(rx << 5, rz << 5);
-            for (int i = 0; r != null && i < 1024; i++) {
+            if (r == null) return;
+            for (int i = 0; i < 1024; i++) {
                 if ((mask[i >> 6] >>> (i & 63) & 1) == 0) continue;
                 marked[0] += r.blending[i];
                 if (target.marker() != null && r.dataVersion[i] < target.marker()) old[0]++;

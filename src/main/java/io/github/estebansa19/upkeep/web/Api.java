@@ -77,7 +77,7 @@ final class Api {
         routes.put("POST regenerate", this::regenerate);
         routes.put("POST import", this::importSelection);
         routes.put("GET export", this::exportSelection);
-        routes.put("GET check", r -> check(r));
+        routes.put("GET check", this::check);
         routes.put("GET server", r -> servers.status(r.text("version")));
         routes.put("POST server", this::prepareServer);
         routes.put("POST create", this::create);

@@ -12,7 +12,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Function;
 import java.util.stream.LongStream;
 
 /** Everything known about one fully scanned dimension, including what only shows when all regions are looked at together. */
@@ -179,17 +178,11 @@ public final class DimensionFacts {
 
     /** Disk space of a set of chunks. */
     public long kilobytes(ChunkSet chunks) {
-        return sum(chunks, r -> r.kilobytes);
-    }
-
-    /** Adds up one column over a set of chunks. */
-    public long sum(ChunkSet chunks, Function<RegionData, int[]> column) {
         long[] sum = { 0 };
         chunks.forEachRegion((rx, rz, mask) -> {
             RegionData r = byRegion.get(ChunkSet.key(rx, rz));
             if (r == null) return;
-            int[] values = column.apply(r);
-            for (int i = 0; i < 1024; i++) if ((mask[i >> 6] >>> (i & 63) & 1) != 0) sum[0] += values[i];
+            for (int i = 0; i < 1024; i++) if ((mask[i >> 6] >>> (i & 63) & 1) != 0) sum[0] += r.kilobytes[i];
         });
         return sum[0];
     }
