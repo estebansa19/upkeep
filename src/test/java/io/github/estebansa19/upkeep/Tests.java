@@ -46,7 +46,12 @@ public final class Tests {
                 throw new IllegalStateException(e);
             }
         }));
-        deleteTree(temp);
+        try {
+            deleteTree(temp);
+        } catch (IOException e) { // Windows doesn't delete a file that is still open
+            failed.incrementAndGet();
+            System.out.println("FAIL cleaning up: " + e);
+        }
         System.out.println(passed + " passed, " + failed + " failed");
         System.exit(failed.get() == 0 && passed.get() > 0 ? 0 : 1);
     }
