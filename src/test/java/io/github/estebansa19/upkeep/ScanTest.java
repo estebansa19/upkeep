@@ -1,5 +1,6 @@
 package io.github.estebansa19.upkeep;
 
+import io.github.estebansa19.upkeep.job.Signal;
 import io.github.estebansa19.upkeep.region.RegionFile;
 import io.github.estebansa19.upkeep.region.RegionFile.RawChunk;
 import io.github.estebansa19.upkeep.render.BlockColors;
@@ -9,13 +10,16 @@ import io.github.estebansa19.upkeep.scan.RegionData;
 import io.github.estebansa19.upkeep.scan.WorldScan;
 import io.github.estebansa19.upkeep.select.ChunkSet;
 import io.github.estebansa19.upkeep.world.Dimension;
+import io.github.estebansa19.upkeep.world.World;
 
+import java.io.OutputStream;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.github.estebansa19.upkeep.TestWorld.list;
 import static io.github.estebansa19.upkeep.TestWorld.map;
@@ -173,9 +177,11 @@ final class ScanTest {
         return cache.resolve("overworld").resolve("regions.dat");
     }
 
-    private static List<Integer> chests(TestWorld w, Path cache, BlockColors colors) throws Exception {
-        try (WorldScan scan = new WorldScan(w.write(), cache.getParent().getParent(), colors)) {
-            return scan.facts(scan.world.dimension("overworld")).regions.stream().map(r -> r.filledContainers[0] + r.filledContainers[8]).toList();
+    /** What a scan with this cache finds: the chunks that exist, and the chests in each region. */
+    private static List<Object> found(TestWorld w, Path cache) throws Exception {
+        try (WorldScan scan = new WorldScan(World.open(w.folder), cache.getParent().getParent(), BlockColors.builtIn())) {
+            DimensionFacts facts = scan.facts(scan.world.dimension("overworld"));
+            return List.of(facts.existing, facts.regions.stream().map(r -> r.filledContainers[0] + r.filledContainers[8]).toList());
         }
     }
 
@@ -183,16 +189,17 @@ final class ScanTest {
         TestWorld w = new TestWorld();
         Path cache = cacheOf(w);
         byte[] whole = Files.readAllBytes(cache);
+        List<Object> whatIsThere = List.of(ChunkSet.of(0, 0, 40, 0), List.of(1, 1));
         for (int length : new int[] { 0, 5, 8, 12, whole.length / 2, whole.length - 1 }) {
             Files.write(cache, Arrays.copyOf(whole, length));
-            same(List.of(1, 1), chests(w, cache, BlockColors.builtIn()), "cut off after " + length + " bytes");
-            same(List.of(1, 1), chests(w, cache, BlockColors.builtIn()), "and repaired after " + length + " bytes");
+            same(whatIsThere, found(w, cache), "cut off after " + length + " bytes");
+            same(whatIsThere, found(w, cache), "and repaired after " + length + " bytes");
         }
         for (int at : new int[] { 0, 9, 13, 200, whole.length - 3 }) {
             byte[] wrong = whole.clone();
             wrong[at] ^= 0x55;
             Files.write(cache, wrong);
-            same(List.of(1, 1), chests(w, cache, BlockColors.builtIn()), "a wrong byte at " + at);
+            same(whatIsThere, found(w, cache), "a wrong byte at " + at);
         }
     }
 
@@ -207,28 +214,33 @@ final class ScanTest {
         }
     }
 
-    static void theCacheDoesNotGrowWithEveryChange() throws Exception {
+    static void outdatedEntriesDoNotFillTheDisk() throws Exception {
         TestWorld w = new TestWorld();
         Path cache = cacheOf(w);
-        long size = Files.size(cache), largest = 0;
-        for (int i = 0; i < 5; i++) {
-            w.chunk(3 + i, 3).filledChest(61);
-            w.write();
-            chests(w, cache, BlockColors.builtIn());
-            largest = Math.max(largest, Files.size(cache));
-        }
-        check(largest < size + 5 * size + (4 << 20), "it was " + size + " bytes and became " + largest);
+        byte[] whole = Files.readAllBytes(cache), entries = Arrays.copyOfRange(whole, 8, whole.length);
+        List<Object> before = found(w, cache);
+        try (OutputStream out = Files.newOutputStream(cache, StandardOpenOption.APPEND)) { for (int written = 0; written < 5 << 20; written += entries.length) out.write(entries); }
+        same(before, found(w, cache), "the same as before");
+        same((long) whole.length, Files.size(cache), "only the last entry about each region stays");
     }
 
     static void placesAreKnownBeforeTheWholeWorldIsRead() throws Exception {
         TestWorld w = new TestWorld();
-        w.chunk(0, 0).filledChest(100);
-        w.chunk(400, 400);
-        try (WorldScan scan = w.scan()) {
-            Dimension d = scan.world.dimension("overworld");
-            DimensionFacts early = scan.factsSoFar(d), all = scan.facts(d);
-            check(early.regions.size() <= all.regions.size(), "never more than there is");
-            same(all.work(), scan.factsSoFar(d).work(), "in the end both are the same");
+        int regions = Runtime.getRuntime().availableProcessors() + 1; // every thread can have finished one when the first of them says so
+        for (int i = 0; i < regions; i++) w.chunk(i * 32, 0).filledChest(100);
+        AtomicReference<WorldScan> scan = new AtomicReference<>();
+        AtomicReference<ChunkSet> early = new AtomicReference<>();
+        Signal changed = new Signal() {
+            @Override
+            public synchronized void ring() {
+                Dimension d = scan.get().world.dimension("overworld");
+                if (early.get() == null && scan.get().progress(d).done() > 0) early.set(scan.get().factsSoFar(d).work());
+            }
+        };
+        scan.set(new WorldScan(w.write(), Tests.folder(), BlockColors.builtIn(), changed));
+        try (WorldScan all = scan.get()) {
+            same(regions, all.facts(all.world.dimension("overworld")).work().size(), "every chest in the end");
+            check(!early.get().isEmpty() && early.get().size() < regions, "some of them before: " + early.get().size() + " of " + regions);
         }
     }
 

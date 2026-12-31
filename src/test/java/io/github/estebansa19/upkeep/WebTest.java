@@ -9,6 +9,7 @@ import io.github.estebansa19.upkeep.world.World;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.lang.reflect.Field;
 import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -19,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -161,6 +163,20 @@ final class WebTest {
         check(page.mistake("edit" + at, "dimension", "overworld", "regions", Map.of("0,0", nothing)).contains("another world"), "a late change is refused");
         check(page.mistake("create" + at, "name", "X", "parent", second.dir.getParent(), "version", "26.3", "sharp", false).contains("another world"), "and so is a late click");
         same(0, list(page.get("check?version=26.3"), "issues").size(), "nothing would be lost in the other one");
+    }
+
+    /** With virtual threads, which share one real thread per core, the waiting requests would keep all others waiting too. */
+    static void answersWhileManyRequestsWait() throws Exception {
+        Page page = new Page();
+        Field api = WebServer.class.getDeclaredField("api");
+        api.setAccessible(true);
+        HttpRequest open = HttpRequest.newBuilder(URI.create(page.server.url() + "api/open")).header("X-Upkeep-Token", page.token).POST(HttpRequest.BodyPublishers.ofString("{\"path\":\"x\"}")).build();
+        HttpRequest ping = HttpRequest.newBuilder(URI.create(page.server.url() + WebServer.PING.substring(1))).timeout(Duration.ofSeconds(60)).build();
+        synchronized (api.get(page.server)) { // worlds are opened one after the other
+            for (int i = 0; i < 2 * Runtime.getRuntime().availableProcessors(); i++) page.http.sendAsync(open, HttpResponse.BodyHandlers.discarding());
+            Thread.sleep(500); // too short on a slow machine only means that this proves less
+            same(WebServer.PING_REPLY, page.http.send(ping, HttpResponse.BodyHandlers.ofString()).body(), "an answer");
+        }
     }
 
     static void openedWorldsAreRemembered() throws Exception {

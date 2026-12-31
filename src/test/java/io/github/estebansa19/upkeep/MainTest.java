@@ -25,12 +25,4 @@ final class MainTest {
         same(first.url(), Main.findRunning(port), "running");
         check(Main.findRunning(port + 10) == null, "nothing there");
     }
-
-    /** Virtual threads share one real thread per core, so a few busy requests would keep all others waiting. They aren't in this list. */
-    static void requestsAreAnsweredByRealThreads() throws Exception {
-        WebServer server = new WebServer(Tests.folder());
-        server.start(0);
-        Main.findRunning(URI.create(server.url()).getPort());
-        check(Thread.getAllStackTraces().keySet().stream().anyMatch(t -> t.getName().startsWith("web-")), "real threads");
-    }
 }
