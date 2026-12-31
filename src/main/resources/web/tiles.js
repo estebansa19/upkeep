@@ -1,10 +1,12 @@
 // Map images, loaded a few at a time, the ones in view first.
 
-const AT_ONCE = 4; // the browser allows six connections, and one is always busy with the events
+const AT_ONCE = [4, 24]; // per level; the browser hands over what arrived once per frame, so a few small ones at a time would take many frames
 const KEPT = 150; // a large image takes a megabyte
 
 /** An image never changes: when a region does, it gets another version, and with it another name. */
 export const tileName = (world, dimension, level, region) => [world, dimension.key, level, region, dimension.land.get(region).version].join('/');
+
+const levelOf = (name) => name.split('/')[2];
 
 export class Tiles {
   #address;
@@ -50,9 +52,10 @@ export class Tiles {
   }
 
   #next() {
-    while (this.#loading.size < AT_ONCE) {
-      const name = this.#inView.shift() ?? this.#others.shift();
-      if (name === undefined) return;
+    while (true) {
+      const from = this.#inView.length ? this.#inView : this.#others, [name] = from;
+      if (name === undefined || this.#loading.size >= AT_ONCE[levelOf(name)]) return;
+      from.shift();
       if (!this.#images.has(name) && !this.#loading.has(name)) this.#fetch(name);
     }
   }
