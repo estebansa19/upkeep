@@ -2,11 +2,16 @@
 
 const token = document.querySelector('meta[name="upkeep-token"]').content;
 
-export const url = (route, params = {}) => `/api/${route}?${new URLSearchParams({ ...params, token })}`;
+let about = {};
+/** Which world everything is about from now on: the program refuses what is about another one. */
+export const setWorld = (id) => { about = id ? { world: id } : {}; };
+
+export const url = (route, params = {}) => `/api/${route}?${new URLSearchParams({ ...about, ...params, token })}`;
 
 async function send(route, params, options) {
-  const response = await fetch(`/api/${route}?${new URLSearchParams(params)}`, { ...options, headers: { 'X-Upkeep-Token': token } });
-  const answer = response.headers.get('content-type')?.includes('json') ? await response.json() : await response.text();
+  const response = await fetch(`/api/${route}?${new URLSearchParams({ ...about, ...params })}`, { ...options, headers: { 'X-Upkeep-Token': token } });
+  const type = response.headers.get('content-type') ?? '';
+  const answer = await (type.includes('json') ? response.json() : type.includes('octet-stream') ? response.arrayBuffer() : response.text());
   if (!response.ok) throw new Error(answer.error ?? answer);
   return answer;
 }

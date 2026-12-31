@@ -51,7 +51,10 @@ export class Chunks {
     return n;
   }
 
-  equals(other) { return this.size === other.size && this.shared(other) === this.size; }
+  equals(other) {
+    const within = (a, b) => [...a.regions].every(([key, region]) => b.regions.has(key) ? region.every((v, i) => v === b.regions.get(key)[i]) : !region.some(Boolean));
+    return within(this, other) && within(other, this);
+  }
 
   /** {x1, z1, x2, z2} in chunks, both ends included; null when empty. */
   get bounds() {
@@ -76,10 +79,11 @@ export class Chunks {
 
 /** The outline of a region's part of a set as line segments [x1, z1, x2, z2], in chunks from the region's corner. */
 export function outline(chunks, rx, rz) {
-  const lines = [];
-  const inside = (x, z) => chunks.has(rx * 32 + x, rz * 32 + z);
+  const lines = [], mask = chunks.regions.get(`${rx},${rz}`);
+  if (!mask?.some(Boolean)) return lines; // each edge belongs to the region with the kept chunk
+  const inside = (x, z) => (x >= 0 && z >= 0 && x < 32 && z < 32 ? (mask[(z * 32 + x) >> 3] >> (x & 7) & 1) === 1 : chunks.has(rx * 32 + x, rz * 32 + z));
   for (let a = 0; a < 32; a++) {
-    // straight runs become one line; each edge belongs to the region with the kept chunk
+    // straight runs become one line
     let runs = [null, null, null, null];
     for (let b = 0; b <= 32; b++) {
       const edge = b === 32 ? [false, false, false, false] : [

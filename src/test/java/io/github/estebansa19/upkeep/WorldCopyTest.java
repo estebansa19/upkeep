@@ -2,6 +2,8 @@ package io.github.estebansa19.upkeep;
 
 import io.github.estebansa19.upkeep.create.WorldCopy;
 import io.github.estebansa19.upkeep.job.Job;
+import io.github.estebansa19.upkeep.job.Parallel;
+import io.github.estebansa19.upkeep.job.Signal;
 import io.github.estebansa19.upkeep.nbt.Nbt;
 import io.github.estebansa19.upkeep.region.RegionFile;
 import io.github.estebansa19.upkeep.region.RegionFile.RawChunk;
@@ -9,10 +11,14 @@ import io.github.estebansa19.upkeep.select.ChunkSet;
 import io.github.estebansa19.upkeep.world.World;
 
 import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 
 import static io.github.estebansa19.upkeep.Tests.check;
@@ -59,6 +65,48 @@ final class WorldCopyTest {
         same(44 * 3, chunksIn(w.dir, "region").size(), "the original still has everything");
         same("Test World (regenerated 2)", WorldCopy.freeName(w.dir.getParent(), "Test World"), "next free name");
         same("Test World (regenerated 2)", WorldCopy.freeName(w.dir.getParent(), "Test World (regenerated)"), "a copy of the copy");
+    }
+
+    /** Chunks in any order, with gaps, too large for the region file, in a file that ends early, and damaged. */
+    static void chunksAreCopiedAsTheyAreStored() throws Exception {
+        World w = new TestWorld().land(0, 0, 5, 0).write();
+        Path file = w.dimension("overworld").folder("region").resolve("r.0.0.mca");
+        byte[] random = new byte[3 * 4096];
+        new java.util.Random(5).nextBytes(random);
+        ByteBuffer region = ByteBuffer.allocate(20 * 4096 + 9);
+        int[][] stored = { { 9, 3, 9000 }, { 4, 1, 100 }, { 5, 2, 8000 }, { 20, 1, 4 }, { 12, 1, 5000 } }; // sector, sectors, length: the fourth ends with the file, the fifth can't be right
+        for (int i = 0; i < stored.length; i++) {
+            region.putInt(i * 4, stored[i][0] << 8 | stored[i][1]).putInt(4096 + i * 4, 1000 + i);
+            region.putInt(stored[i][0] * 4096, stored[i][2]).put(stored[i][0] * 4096 + 4, (byte) RegionFile.ZLIB);
+            region.put(stored[i][0] * 4096 + 5, random, i, Math.min(stored[i][2] - 1, region.capacity() - stored[i][0] * 4096 - 5));
+        }
+        region.putInt(5 * 4, 15 << 8 | 1).putInt(15 * 4096, 1).put(15 * 4096 + 4, (byte) (RegionFile.ZLIB | RegionFile.EXTERNAL_FLAG));
+        Files.write(file, region.array());
+        Files.write(file.resolveSibling("c.5.0.mcc"), new byte[2 << 20]);
+        for (boolean sharp : new boolean[] { false, true }) {
+            WorldCopy.Result r = WorldCopy.run(w, options(w, sharp, ChunkSet.of(0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0)), new Job());
+            check(r.verified(), "verified: " + r.problems());
+            same(5, r.keptChunks(), "kept");
+            check(r.notes().stream().anyMatch(n -> n.startsWith("1 kept chunk was damaged")), "one is damaged: " + r.notes());
+            try (RegionFile before = RegionFile.open(file); RegionFile after = RegionFile.open(r.output().resolve(w.dir.relativize(file).toString()))) {
+                for (int i : new int[] { 0, 1, 2, 3, 5 }) {
+                    check(Arrays.equals(before.raw(i).data(), after.raw(i).data()) && before.raw(i).external() == after.raw(i).external(), "chunk " + i);
+                    same(before.timestamp(i), after.timestamp(i), "time of " + i);
+                }
+                same(5, after.chunkCount(), "nothing else");
+            }
+        }
+    }
+
+    static void anErrorInOneThreadIsNotSwallowed() {
+        try {
+            Parallel.forEach(List.of(1, 2, 3), i -> { if (i == 2) throw new OutOfMemoryError("test"); });
+        } catch (OutOfMemoryError e) {
+            return;
+        } catch (java.io.IOException e) {
+            throw new AssertionError(e);
+        }
+        check(false, "it must not look finished");
     }
 
     static void worldNamesBecomeFolderNames() {
@@ -140,6 +188,19 @@ final class WorldCopyTest {
         Files.writeString(unfinished.resolve("upkeep-unfinished"), "");
         check(WorldCopy.run(w, options(w, false, ChunkSet.of(0, 0)), new Job()).verified(), "a copy that was interrupted");
         check(!Files.exists(unfinished), "cleaned up");
+    }
+
+    static void aWorldOpenedWhileItIsCopiedIsRefused() throws Exception {
+        World w = new TestWorld().land(0, 0, 1, 0).write();
+        Path lock = Files.writeString(w.dir.resolve("session.lock"), "x");
+        try (FileChannel game = FileChannel.open(lock, StandardOpenOption.WRITE)) {
+            Job job = new Job(new Signal() {
+                @Override
+                public void ring() { try { if (game.isOpen()) game.tryLock(); } catch (java.io.IOException | OverlappingFileLockException e) { /* it has it already */ } }
+            });
+            check(failure(() -> WorldCopy.run(w, options(w, false, ChunkSet.of(0, 0)), job)).contains("open in Minecraft"), "it may have saved in between");
+        }
+        try (var files = Files.list(w.dir.getParent())) { same(1L, files.count(), "nothing is left behind"); }
     }
 
     static void anOpenWorldIsRefused() throws Exception {

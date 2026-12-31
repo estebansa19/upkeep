@@ -5,7 +5,10 @@ import io.github.estebansa19.upkeep.web.WebServer;
 
 import java.io.IOException;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.ServerSocket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -48,6 +51,7 @@ public final class Main {
         if (url == null) {
             server = new WebServer(options.data());
             server.start(options.port());
+            if (options.world() == null) server.prepareWorlds();
             url = server.url();
         }
         if (options.world() != null) openWorld(url, options.world().toAbsolutePath().normalize());
@@ -100,6 +104,7 @@ public final class Main {
     /** The address of an Upkeep already running on one of the ports this one would try, or null. */
     static String findRunning(int port) {
         for (int p = port; p <= port + 3; p++) {
+            if (isFree(p)) continue;
             String url = "http://127.0.0.1:" + p + "/";
             try {
                 if (send(url + WebServer.PING.substring(1), null, null).equals(WebServer.PING_REPLY)) return url;
@@ -108,6 +113,16 @@ public final class Main {
             }
         }
         return null;
+    }
+
+    /** Windows takes half a second to say that nobody answers on a port, and no time at all to say that it can be used. */
+    private static boolean isFree(int port) {
+        try (ServerSocket socket = new ServerSocket()) {
+            socket.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), port));
+            return true;
+        } catch (IOException taken) {
+            return false;
+        }
     }
 
     private static void openWorld(String url, Path world) {
@@ -123,7 +138,7 @@ public final class Main {
     private static String send(String url, String token, String body) throws IOException {
         HttpURLConnection c = (HttpURLConnection) URI.create(url).toURL().openConnection(Proxy.NO_PROXY);
         c.setConnectTimeout(500);
-        c.setReadTimeout(body == null ? 2_000 : 60_000);
+        c.setReadTimeout(body == null ? 5_000 : 60_000);
         if (body != null) {
             c.setDoOutput(true);
             c.setRequestProperty("X-Upkeep-Token", token);

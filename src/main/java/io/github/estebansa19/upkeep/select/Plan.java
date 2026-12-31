@@ -52,6 +52,15 @@ public final class Plan {
         }
     }
 
+    /** The same with what is known so far, while the dimension is still being read. */
+    public View viewSoFar(Dimension d) throws IOException {
+        DimensionFacts facts = scan.factsSoFar(d);
+        Choice c;
+        synchronized (this) { c = choice(d); }
+        Suggestion s = Suggestion.of(facts, c.margin());
+        return new View(c.regenerate(), c.edited() == null, c.margin(), c.edited() == null ? s.keep() : c.edited().copy(), s);
+    }
+
     public synchronized boolean regenerates(Dimension d) throws IOException { return choice(d).regenerate(); }
 
     public synchronized void regenerate(Dimension d, boolean on) throws IOException { put(d, new Choice(on, choice(d).margin(), choice(d).edited())); }
@@ -84,7 +93,7 @@ public final class Plan {
     /** What to keep in every dimension that is going to be regenerated. */
     public Map<String, ChunkSet> keep() throws IOException {
         Map<String, ChunkSet> out = new LinkedHashMap<>();
-        for (Dimension d : scan.world.dimensions) if (regenerates(d) && !d.regions().isEmpty()) out.put(d.key(), view(d).keep());
+        for (Dimension d : scan.world.dimensions) if (regenerates(d) && !scan.regions(d).isEmpty()) out.put(d.key(), view(d).keep());
         return out;
     }
 

@@ -1,5 +1,6 @@
 package io.github.estebansa19.upkeep;
 
+import io.github.estebansa19.upkeep.nbt.Nbt;
 import io.github.estebansa19.upkeep.web.Json;
 import io.github.estebansa19.upkeep.web.WebServer;
 import io.github.estebansa19.upkeep.world.RecentWorlds;
@@ -8,13 +9,18 @@ import io.github.estebansa19.upkeep.world.World;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.lang.reflect.Field;
 import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -32,8 +38,10 @@ final class WebTest {
         final HttpClient http = HttpClient.newHttpClient();
         final String token;
 
-        Page() throws Exception {
-            server = new WebServer(Tests.folder());
+        Page() throws Exception { this(Tests.folder()); }
+
+        Page(Path data) throws Exception {
+            server = new WebServer(data);
             server.start(0);
             String html = http.send(HttpRequest.newBuilder(URI.create(server.url())).build(), HttpResponse.BodyHandlers.ofString()).body();
             token = html.replaceAll("(?s).*name=\"upkeep-token\" content=\"([^\"]+)\".*", "$1");
@@ -42,6 +50,10 @@ final class WebTest {
         HttpResponse<String> send(String method, String route, Map<String, Object> body) throws Exception {
             HttpRequest.BodyPublisher content = body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(Json.write(body));
             return http.send(HttpRequest.newBuilder(URI.create(server.url() + "api/" + route)).header("X-Upkeep-Token", token).method(method, content).build(), HttpResponse.BodyHandlers.ofString());
+        }
+
+        byte[] bytes(String route) throws Exception {
+            return http.send(HttpRequest.newBuilder(URI.create(server.url() + "api/" + route)).header("X-Upkeep-Token", token).build(), HttpResponse.BodyHandlers.ofByteArray()).body();
         }
 
         Map<String, Object> get(String route) throws Exception { return ok(send("GET", route, null)); }
@@ -94,7 +106,11 @@ final class WebTest {
         Map<String, Object> opened = page.post("open", "path", w.dir);
         same("Test World (regenerated)", opened.get("newName"), "suggested name");
         page.waitFor(WebTest::isRead);
-        same(4, list(page.get("land?dimension=overworld&from=0"), "regions").size(), "regions of the map");
+        ByteBuffer land = ByteBuffer.wrap(page.bytes("land?dimension=overworld&from=0"));
+        same(1, land.getInt(), "the first round");
+        same(4, land.getInt(), "regions of the map");
+        same(4 * (12 + 128 + 1024 + 4096), land.remaining(), "x, z, version, chunks, time and map of each");
+        same(8, page.bytes("land?dimension=overworld&from=4").length, "nothing twice");
         Map<String, Object> plan = page.get("plan?dimension=overworld");
         same(true, plan.get("regenerate"), "ready without a click");
         same(2, list(plan, "places").size(), "house and chest");
@@ -114,6 +130,53 @@ final class WebTest {
         same(null, creation.get("error"), "error");
         same(2.0, in(creation, "result").get("keptChunks"), "both places, without a margin");
         check(World.isWorld(w.dir.resolveSibling("Fresh_ start")), "in a folder Windows accepts");
+    }
+
+    /** The world that was played last is read while the list is shown. */
+    static void aWorldPlayedWhileTheListIsShownIsReadAgain() throws Exception {
+        World w = world();
+        Path data = Tests.folder();
+        new RecentWorlds(data.resolve("recent-worlds.txt")).add(w.dir);
+        Page page = new Page(data);
+        same(200, page.send("GET", "worlds", null).statusCode(), "the list");
+        for (int i = 0; i < 600 && !isThere(data, "regions.dat"); i++) Thread.sleep(50);
+        check(isThere(data, "regions.dat"), "it is read already");
+        Map<String, Object> level = Nbt.readFile(w.dir.resolve("level.dat"));
+        Nbt.compound(level, "Data").put("LevelName", "Played since");
+        Nbt.writeFileGzip(w.dir.resolve("level.dat"), level);
+        Files.createDirectories(w.dir.resolve("dimensions/minecraft/the_end/region"));
+        Files.setLastModifiedTime(w.dir.resolve("level.dat"), FileTime.fromMillis(System.currentTimeMillis() + 5_000));
+        Map<String, Object> opened = page.post("open", "path", w.dir);
+        same("Played since", opened.get("name"), "what level.dat says now");
+        same(3, list(opened, "dimensions").size(), "the End was visited for the first time");
+    }
+
+    private static boolean isThere(Path folder, String name) throws IOException { try (var files = Files.walk(folder)) { return files.anyMatch(f -> f.endsWith(name)); } }
+
+    /** Two windows can show Upkeep, but only one world is open. */
+    static void aChangeNeverReachesAnotherWorld() throws Exception {
+        World first = world(), second = world();
+        Page page = new Page();
+        Object before = page.post("open", "path", first.dir).get("id");
+        page.post("open", "path", second.dir);
+        String nothing = Base64.getEncoder().encodeToString(new byte[128]), at = "?world=" + ((Number) before).intValue();
+        check(page.mistake("edit" + at, "dimension", "overworld", "regions", Map.of("0,0", nothing)).contains("another world"), "a late change is refused");
+        check(page.mistake("create" + at, "name", "X", "parent", second.dir.getParent(), "version", "26.3", "sharp", false).contains("another world"), "and so is a late click");
+        same(0, list(page.get("check?version=26.3"), "issues").size(), "nothing would be lost in the other one");
+    }
+
+    /** With virtual threads, which share one real thread per core, the waiting requests would keep all others waiting too. */
+    static void answersWhileManyRequestsWait() throws Exception {
+        Page page = new Page();
+        Field api = WebServer.class.getDeclaredField("api");
+        api.setAccessible(true);
+        HttpRequest open = HttpRequest.newBuilder(URI.create(page.server.url() + "api/open")).header("X-Upkeep-Token", page.token).POST(HttpRequest.BodyPublishers.ofString("{\"path\":\"x\"}")).build();
+        HttpRequest ping = HttpRequest.newBuilder(URI.create(page.server.url() + WebServer.PING.substring(1))).timeout(Duration.ofSeconds(60)).build();
+        synchronized (api.get(page.server)) { // worlds are opened one after the other
+            for (int i = 0; i < 2 * Runtime.getRuntime().availableProcessors(); i++) page.http.sendAsync(open, HttpResponse.BodyHandlers.discarding());
+            Thread.sleep(500); // too short on a slow machine only means that this proves less
+            same(WebServer.PING_REPLY, page.http.send(ping, HttpResponse.BodyHandlers.ofString()).body(), "an answer");
+        }
     }
 
     static void openedWorldsAreRemembered() throws Exception {

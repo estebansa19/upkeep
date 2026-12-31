@@ -50,6 +50,11 @@ final class TestWorld {
 
     World write() throws IOException {
         Nbt.writeFileGzip(folder.resolve("level.dat"), map("Data", level));
+        writeChunks();
+        return World.open(folder);
+    }
+
+    void writeChunks() throws IOException {
         for (var dimension : chunks.entrySet())
             for (String kind : List.of("region", "entities")) {
                 Map<Long, List<RegionWriter.Entry>> regions = new TreeMap<>();
@@ -61,7 +66,6 @@ final class TestWorld {
                 for (var r : regions.entrySet())
                     RegionWriter.write(dir.resolve("r." + ChunkSet.keyX(r.getKey()) + "." + ChunkSet.keyZ(r.getKey()) + ".mca"), ChunkSet.keyX(r.getKey()), ChunkSet.keyZ(r.getKey()), r.getValue());
             }
-        return World.open(folder);
     }
 
     WorldScan scan() throws IOException { return new WorldScan(write(), Tests.folder(), BlockColors.builtIn()); }
@@ -74,6 +78,7 @@ final class TestWorld {
         private final Map<String, Object> starts = new LinkedHashMap<>(), references = new LinkedHashMap<>(), extra = new LinkedHashMap<>();
         private int minutes, version = NEW_VERSION;
         private RegionFile.RawChunk replacement;
+        private int[] ground; // per column: rock from the bottom of the world up to here
 
         TestChunk(int cx, int cz) {
             this.cx = cx;
@@ -90,6 +95,13 @@ final class TestWorld {
         TestChunk block(int x, int y, int z, String id) {
             int at = y << 8 | z << 4 | x;
             if (id == null) blocks.remove(at); else blocks.put(at, id);
+            return this;
+        }
+
+        /** Rock, ores and caves below this height, and the light, biomes and heightmaps the game stores: as much to read as in a real chunk. */
+        TestChunk rockBelow(int x, int z, int height) {
+            if (ground == null) ground = new int[256];
+            ground[z << 4 | x] = height;
             return this;
         }
 
@@ -141,16 +153,65 @@ final class TestWorld {
             if (replacement != null) return replacement;
             Map<Integer, String[]> sections = new TreeMap<>();
             blocks.forEach((at, id) -> sections.computeIfAbsent(at >> 12, k -> new String[4096])[at & 4095] = id);
+            if (ground != null) addRock(sections);
             NbtList stored = new NbtList(Nbt.COMPOUND);
             sections.forEach((y, ids) -> stored.add(section(y, ids)));
+            if (ground != null) for (Object section : stored) addLightAndBiomes((Map<?, ?>) section);
             Map<String, Object> nbt = map("DataVersion", version, "xPos", cx, "zPos", cz, "yPos", -4, "Status", "minecraft:full", "InhabitedTime", minutes * 1200L,
                 "sections", stored, "block_entities", blockEntities, "structures", map("starts", starts, "References", references));
+            if (ground != null) nbt.put("Heightmaps", heightmaps());
             nbt.putAll(extra);
             return RegionFile.compress(nbt);
         }
 
         RegionFile.RawChunk entities() throws IOException {
             return entities.isEmpty() ? null : RegionFile.compress(map("DataVersion", version, "Position", new int[] { cx, cz }, "Entities", entities));
+        }
+
+        private static final int BOTTOM = -64;
+        private static final String[] ROCKS = { "andesite", "diorite", "granite", "gravel", "dirt", "tuff", "coal_ore", "iron_ore", "copper_ore", "deepslate_iron_ore", "deepslate_redstone_ore", "deepslate_gold_ore" };
+
+        private void addRock(Map<Integer, String[]> sections) {
+            for (int column = 0; column < 256; column++)
+                for (int y = BOTTOM; y < ground[column]; y++) {
+                    String[] ids = sections.computeIfAbsent(y >> 4, k -> new String[4096]);
+                    int at = (y & 15) << 8 | column;
+                    if (ids[at] == null) ids[at] = rock(cx * 16 + (column & 15), y, cz * 16 + (column >> 4));
+                }
+        }
+
+        /** Big caves, and small lumps of other rock and ore with uneven edges. */
+        private static String rock(int x, int y, int z) {
+            if (y < BOTTOM + 5 && random(x, y, z) % 5 >= y - BOTTOM) return "minecraft:bedrock";
+            if (random(x + 3 >> 3, y + 2 >> 2, z + 5 >> 3) % 100 < 9) return y < -54 ? "minecraft:lava" : "minecraft:cave_air";
+            int lump = random(x + 1 >> 2, y >> 2, z + 2 >> 2) % 100;
+            if (lump < ROCKS.length && random(x, y, z) % 3 > 0) return "minecraft:" + ROCKS[lump];
+            return y < 0 ? "minecraft:deepslate" : "minecraft:stone";
+        }
+
+        private static int random(int x, int y, int z) {
+            long h = (x * 0x9E3779B97F4A7C15L ^ y) * 0xBF58476D1CE4E5B9L ^ z;
+            h = (h ^ h >>> 30) * 0x94D049BB133111EBL;
+            return (int) (h >>> 33);
+        }
+
+        @SuppressWarnings("unchecked")
+        private void addLightAndBiomes(Map<?, ?> section) {
+            int y = (byte) section.get("Y");
+            byte[] light = new byte[2048];
+            for (int i = 0; i < light.length; i++) light[i] = (byte) (random(cx * 16 + (i & 7) >> 2, y * 16 + (i >> 7), cz * 16 + (i >> 3 & 15) >> 2) % 6 * 17);
+            Map<String, Object> all = (Map<String, Object>) section;
+            all.put(y < 3 ? "BlockLight" : "SkyLight", light);
+            all.put("biomes", map("palette", list("minecraft:plains", "minecraft:forest"), "data", new long[] { random(cx, y, cz) }));
+        }
+
+        private Map<String, Object> heightmaps() {
+            int[] top = new int[256];
+            blocks.forEach((at, id) -> top[at & 255] = Math.max(top[at & 255], (at >> 8) + 1 - BOTTOM));
+            for (int i = 0; i < 256; i++) top[i] = Math.max(top[i], ground[i] - BOTTOM);
+            long[] packed = new long[37]; // 9 bits per column, 7 columns in each long
+            for (int i = 0; i < 256; i++) packed[i / 7] |= (long) top[i] << i % 7 * 9;
+            return map("WORLD_SURFACE", packed, "MOTION_BLOCKING", packed, "MOTION_BLOCKING_NO_LEAVES", packed, "OCEAN_FLOOR", packed);
         }
 
         private static Map<String, Object> section(int y, String[] ids) {

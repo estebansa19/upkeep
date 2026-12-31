@@ -34,7 +34,8 @@ public final class Chunk {
         this.status = st == null ? (legacy ? "full" : "empty") : st.replace("minecraft:", "");
         this.inhabitedTime = Nbt.number(body, "InhabitedTime", 0);
         List<Section> stored = readSections();
-        int low = stored.stream().mapToInt(s -> s.y).min().orElse(0), high = stored.stream().mapToInt(s -> s.y).max().orElse(-1);
+        int low = stored.isEmpty() ? 0 : Integer.MAX_VALUE, high = stored.isEmpty() ? -1 : Integer.MIN_VALUE;
+        for (Section s : stored) { low = Math.min(low, s.y); high = Math.max(high, s.y); }
         this.firstSection = low;
         this.sections = new Section[high - low + 1];
         for (Section s : stored) sections[s.y - low] = s;
@@ -59,45 +60,32 @@ public final class Chunk {
 
     public int minY() { return minSection * 16; }
 
-    /** The stored sections, lowest first. */
-    public List<Section> sections() { return Arrays.stream(sections).filter(Objects::nonNull).toList(); }
+    /** How many sections there are from the lowest stored one to the highest. */
+    public int sectionCount() { return sections.length; }
 
-    private Section sectionAt(int y) {
-        int i = (y >> 4) - firstSection;
-        return i < 0 || i >= sections.length ? null : sections[i];
-    }
+    /** The i-th section from below, or null when it isn't stored. */
+    public Section section(int i) { return sections[i]; }
+
+    /** Which section holds this y; it may be outside of what is stored. */
+    public int sectionAt(int y) { return (y >> 4) - firstSection; }
 
     /** Block id ("minecraft:stone") at chunk-local x/z and absolute y; air outside stored sections. */
     public String block(int lx, int y, int lz) {
-        Section s = sectionAt(y);
-        return s == null ? "minecraft:air" : s.blockId(Section.index(lx, y & 15, lz));
+        int i = sectionAt(y);
+        return i < 0 || i >= sections.length || sections[i] == null ? "minecraft:air" : sections[i].blockId(Section.index(lx, y & 15, lz));
     }
 
     /** The highest y a block can be at, looking down from {@code y}: skips sections that hold nothing but air. */
     public int skipEmptySections(int y) {
         while (y >= minY()) {
-            Section s = sectionAt(y);
-            if (s != null && !s.isAir()) return y;
+            int i = sectionAt(y);
+            if (i >= 0 && i < sections.length && sections[i] != null && !sections[i].air) return y;
             y = (y >> 4 << 4) - 1;
         }
         return y;
     }
 
     public int maxY() { return (firstSection + sections.length) * 16 - 1; }
-
-    /** Biome id at chunk-local x/z and absolute y (nearest stored section), or null if unknown. */
-    public String biome(int lx, int y, int lz) {
-        Section s = sectionAt(y);
-        if (s == null || s.biomes == null) {
-            Section best = null;
-            for (Section c : sections())
-                if (c.biomes != null && (best == null || Math.abs(c.y * 16 - y) < Math.abs(best.y * 16 - y))) best = c;
-            if (best == null) return null;
-            s = best;
-            y = Math.max(s.y * 16, Math.min(s.y * 16 + 15, y));
-        }
-        return s.biome(lx, Math.floorMod(y, 16), lz);
-    }
 
     /**
      * Heightmap as 256 absolute y values of the highest block (+1 convention removed: value = top block y),
@@ -190,74 +178,47 @@ public final class Chunk {
         return id.indexOf(':') < 0 ? "minecraft:" + id : id;
     }
 
-    /** One 16x16x16 section: block palette + indices, optional biome palette + indices. */
+    /** One 16x16x16 section: block palette + indices. */
     public static final class Section {
         public final int y;
         final String[] ids;
         final long[] data;
         final int bits;
         final boolean spanning;
-        String[] biomes;
-        long[] biomeData;
+        final boolean air; // the whole section (the game stores those as a one-entry palette)
 
-        private Section(int y, int n, long[] data, int bits, boolean spanning) {
+        private Section(int y, List<?> palette, long[] data, boolean spanning) {
             this.y = y;
-            this.ids = new String[n];
+            this.ids = palette.isEmpty() ? new String[] { "minecraft:air" } : new String[palette.size()];
+            for (int i = 0; i < palette.size(); i++) ids[i] = id(palette.get(i));
             this.data = data;
-            this.bits = bits;
+            this.bits = Math.max(4, ceilLog2(ids.length));
             this.spanning = spanning;
+            this.air = ids.length == 1 && (ids[0].equals("minecraft:air") || ids[0].equals("minecraft:cave_air") || ids[0].equals("minecraft:void_air"));
         }
 
-        static int index(int lx, int ly, int lz) { return (ly << 8) | (lz << 4) | lx; }
+        public static int index(int lx, int ly, int lz) { return (ly << 8) | (lz << 4) | lx; }
 
         static Section modern(Map<?, ?> s) {
             Object yo = s.get("Y");
             if (!(yo instanceof Number yn)) return null;
             Map<String, Object> bs = Nbt.compound(s, "block_states");
             NbtList pal = bs == null ? null : Nbt.list(bs, "palette");
-            Section sec;
-            if (pal == null || pal.isEmpty()) {
-                sec = new Section(yn.intValue(), 1, null, 0, false);
-                sec.ids[0] = "minecraft:air";
-            } else {
-                long[] d = bs.get("data") instanceof long[] a ? a : null;
-                sec = new Section(yn.intValue(), pal.size(), d, Math.max(4, ceilLog2(pal.size())), false);
-                for (int i = 0; i < pal.size(); i++) sec.setEntry(i, pal.get(i));
-            }
-            Map<String, Object> bm = Nbt.compound(s, "biomes");
-            NbtList bp = bm == null ? null : Nbt.list(bm, "palette");
-            if (bp != null && !bp.isEmpty()) {
-                sec.biomes = new String[bp.size()];
-                for (int i = 0; i < bp.size(); i++) {
-                    Object e = bp.get(i);
-                    if (e instanceof Map<?, ?> em && em.containsKey("")) e = em.get("");
-                    sec.biomes[i] = e instanceof String str ? normalize(str) : String.valueOf(e);
-                }
-                sec.biomeData = bm.get("data") instanceof long[] a ? a : null;
-            }
-            return sec;
+            if (pal == null || pal.isEmpty()) return new Section(yn.intValue(), List.of(), null, false);
+            return new Section(yn.intValue(), pal, bs.get("data") instanceof long[] a ? a : null, false);
         }
 
         static Section legacy(Map<?, ?> s, boolean noSpanning) {
             Object yo = s.get("Y");
             NbtList pal = Nbt.list(s, "Palette");
             if (!(yo instanceof Number yn) || pal == null || pal.isEmpty()) return null;
-            long[] d = s.get("BlockStates") instanceof long[] a ? a : null;
-            Section sec = new Section(yn.intValue(), pal.size(), d, Math.max(4, ceilLog2(pal.size())), !noSpanning);
-            for (int i = 0; i < pal.size(); i++) sec.setEntry(i, pal.get(i));
-            return sec;
+            return new Section(yn.intValue(), pal, s.get("BlockStates") instanceof long[] a ? a : null, !noSpanning);
         }
 
-        private void setEntry(int i, Object e) {
+        private static String id(Object e) {
             if (e instanceof Map<?, ?> m && m.size() == 1 && m.containsKey("")) e = m.get("");
-            if (e instanceof String str) {
-                ids[i] = normalize(str);
-            } else if (e instanceof Map<?, ?> m) {
-                Object id = m.containsKey("id") ? m.get("id") : m.get("Name");
-                ids[i] = id instanceof String str ? normalize(str) : "minecraft:air";
-            } else {
-                ids[i] = "minecraft:air";
-            }
+            if (e instanceof Map<?, ?> m) e = m.containsKey("id") ? m.get("id") : m.get("Name");
+            return e instanceof String id ? normalize(id) : "minecraft:air";
         }
 
         public int paletteSize() { return ids.length; }
@@ -272,16 +233,19 @@ public final class Chunk {
 
         public String blockId(int i) { return ids[paletteIndex(i)]; }
 
-        /** True when the whole section is air (the game stores those as a one-entry palette). */
-        public boolean isAir() { return ids.length == 1 && (ids[0].equals("minecraft:air") || ids[0].equals("minecraft:cave_air") || ids[0].equals("minecraft:void_air")); }
-
-        String biome(int lx, int ly, int lz) {
-            if (biomes == null) return null;
-            if (biomes.length == 1 || biomeData == null) return biomes[0];
-            int b = ceilLog2(biomes.length);
-            int i = ((ly >> 2) << 4) | ((lz >> 2) << 2) | (lx >> 2);
-            int v = (int) unpack(biomeData, i, b, false);
-            return v < biomes.length ? biomes[v] : biomes[0];
+        /** The palette index of every block. */
+        public void paletteIndices(int[] out) {
+            if (spanning || ids.length == 1 || data == null) {
+                for (int i = 0; i < 4096; i++) out[i] = paletteIndex(i);
+                return;
+            }
+            int mask = (1 << bits) - 1, i = 0;
+            Arrays.fill(out, 0);
+            for (long packed : data)
+                for (int n = 64 / bits; n > 0 && i < 4096; n--, packed >>>= bits) {
+                    int v = (int) packed & mask;
+                    out[i++] = v < ids.length ? v : 0;
+                }
         }
 
         static int ceilLog2(int n) { return n <= 1 ? 0 : 32 - Integer.numberOfLeadingZeros(n - 1); }

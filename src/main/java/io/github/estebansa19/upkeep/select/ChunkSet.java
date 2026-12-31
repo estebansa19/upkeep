@@ -11,6 +11,19 @@ public final class ChunkSet {
     public interface ChunkVisitor { void visit(int cx, int cz); }
 
     private final Map<Long, long[]> regions = new HashMap<>();
+    private Last last; // the next question is mostly about the same region; one object, so other threads see both parts or none
+
+    private record Last(long key, long[] mask) {}
+
+    /** A region's mask, or null. */
+    private long[] mask(int cx, int cz) {
+        long key = key(cx >> 5, cz >> 5);
+        Last known = last;
+        if (known != null && known.key == key) return known.mask;
+        long[] mask = regions.get(key);
+        if (mask != null) last = new Last(key, mask);
+        return mask;
+    }
 
     public static ChunkSet of(int... coordinates) {
         ChunkSet set = new ChunkSet();
@@ -28,7 +41,8 @@ public final class ChunkSet {
 
     /** Adds a chunk; true when it was not in the set yet. */
     public boolean add(int cx, int cz) {
-        long[] mask = regions.computeIfAbsent(key(cx >> 5, cz >> 5), k -> new long[WORDS]);
+        long[] mask = mask(cx, cz);
+        if (mask == null) regions.put(key(cx >> 5, cz >> 5), mask = new long[WORDS]);
         int i = index(cx, cz);
         long bit = 1L << (i & 63);
         if ((mask[i >> 6] & bit) != 0) return false;
@@ -37,14 +51,14 @@ public final class ChunkSet {
     }
 
     public void remove(int cx, int cz) {
-        long[] mask = regions.get(key(cx >> 5, cz >> 5));
+        long[] mask = mask(cx, cz);
         if (mask == null) return;
         int i = index(cx, cz);
         mask[i >> 6] &= ~(1L << (i & 63));
     }
 
     public boolean contains(int cx, int cz) {
-        long[] mask = regions.get(key(cx >> 5, cz >> 5));
+        long[] mask = mask(cx, cz);
         if (mask == null) return false;
         int i = index(cx, cz);
         return (mask[i >> 6] >>> (i & 63) & 1) != 0;
@@ -96,6 +110,19 @@ public final class ChunkSet {
                     visitor.visit(x0 + (i & 31), z0 + (i >> 5));
                 }
         });
+    }
+
+    /** The chunks of one region: bit i is the chunk with that index. */
+    @FunctionalInterface
+    public interface RegionVisitor { void visit(int rx, int rz, long[] mask); }
+
+    /** Much faster than chunk by chunk. The masks are only for reading. */
+    public void forEachRegion(RegionVisitor visitor) { regions.forEach((k, mask) -> visitor.visit(keyX(k), keyZ(k), mask)); }
+
+    /** Takes over a mask as all there is in a region. */
+    public void addRegion(int rx, int rz, long[] mask) {
+        regions.put(key(rx, rz), mask);
+        last = null;
     }
 
     /** Every chunk within {@code margin} chunks of this set (corners included), this set included. */
@@ -152,7 +179,7 @@ public final class ChunkSet {
         if (bytes.length != WORDS * 8) throw new IllegalArgumentException("a region mask has 128 bytes, not " + bytes.length);
         long[] mask = new long[WORDS];
         for (int i = 0; i < bytes.length; i++) mask[i >> 3] |= (bytes[i] & 0xffL) << ((i & 7) << 3);
-        regions.put(key(rx, rz), mask);
+        addRegion(rx, rz, mask);
     }
 
     @Override

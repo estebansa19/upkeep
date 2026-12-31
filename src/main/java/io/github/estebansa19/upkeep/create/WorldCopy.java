@@ -13,15 +13,19 @@ import io.github.estebansa19.upkeep.world.Dimension;
 import io.github.estebansa19.upkeep.world.World;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.FileStore;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -90,14 +94,18 @@ public final class WorldCopy {
             Result result = copy.write();
             copy.moveInPlace();
             return result;
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
             copy.deleteUnfinished(e);
             throw e;
         }
     }
 
-    private void checkOutput() throws IOException {
+    private void checkNotOpen() throws IOException {
         if (world.isLocked()) throw new IOException("This world is open in Minecraft. Close the game first.");
+    }
+
+    private void checkOutput() throws IOException {
+        checkNotOpen();
         if (target.startsWith(world.dir) || world.dir.startsWith(target)) throw new IOException("The new world can't be inside the original world's folder.");
         if (Files.exists(target)) {
             try (var children = Files.list(target)) {
@@ -116,19 +124,24 @@ public final class WorldCopy {
         List<Path[]> plainFiles = new ArrayList<>();
         long plainBytes = listPlainFiles(plainFiles);
         List<RegionTask> tasks = listRegionFiles();
-        checkSpace(plainBytes, tasks);
+        checkSpace(plainBytes + tasks.stream().mapToLong(RegionTask::bytes).sum());
 
         job.startPhase("Copying world files", plainFiles.size());
         Parallel.forEach(plainFiles, f -> {
             Files.copy(f[0], f[1], StandardCopyOption.COPY_ATTRIBUTES);
             job.step();
         });
-        job.startPhase("Writing the chunks you keep", tasks.size());
-        Parallel.forEach(tasks, t -> { writeRegion(t); job.step(); });
         rename();
-        job.startPhase("Checking every chunk", tasks.size());
+        job.startPhase("Writing and checking the chunks you keep", tasks.size());
         List<String> problems = Collections.synchronizedList(new ArrayList<>());
-        Parallel.forEach(tasks, t -> { verifyRegion(t, problems); job.step(); });
+        ThreadLocal<Memory> memory = ThreadLocal.withInitial(Memory::new);
+        Parallel.forEach(tasks, t -> {
+            if (options.sharp() && options.server() == null && t.terrain()) writeWithoutMarks(t);
+            else if (copyRegion(t, memory.get())) { job.step(); return; }
+            verifyRegion(t, problems);
+            job.step();
+        });
+        checkNotOpen(); // the game may have saved while this was reading
 
         if (options.server() != null && problems.isEmpty())
             marksRemoved.set(new SharpBorders(work, options.keep(), skippedAsDamaged, options.server(), job).run(problems));
@@ -186,44 +199,92 @@ public final class WorldCopy {
 
     // ------------------------------------------------------------------ chunks
 
-    private record RegionTask(Dimension dimension, String kind, Path source, Path copy) {
+    /** A region file with chunks to keep: which ones, and the space they take. */
+    private record RegionTask(Dimension dimension, String kind, Path source, Path copy, BitSet chunks, long bytes) {
         boolean terrain() { return kind.equals("region"); }
     }
 
+    /** What one thread uses for one region after the other. */
+    private static final class Memory {
+        ByteBuffer original;
+        final ByteBuffer copy = ByteBuffer.allocateDirect(1 << 18);
+    }
+
+    /** The region files with something to keep. The others aren't needed again. */
     private List<RegionTask> listRegionFiles() throws IOException {
-        List<RegionTask> out = new ArrayList<>();
+        record Source(Dimension dimension, String kind, Path file) {}
+        List<Source> sources = new ArrayList<>();
         for (Dimension d : regenerated)
             for (String kind : Dimension.KINDS) {
                 if (!Files.isDirectory(d.folder(kind))) continue;
                 Files.createDirectories(inCopy(d.folder(kind)));
-                for (Path file : RegionFile.list(d.folder(kind))) out.add(new RegionTask(d, kind, file, inCopy(file)));
+                for (Path file : RegionFile.list(d.folder(kind))) sources.add(new Source(d, kind, file));
             }
+        List<RegionTask> out = Collections.synchronizedList(new ArrayList<>());
+        Parallel.forEach(sources, s -> {
+            ChunkSet keep = options.keep().get(s.dimension().key());
+            BitSet chunks = new BitSet(1024);
+            long bytes = 0;
+            int others = 0;
+            try (RegionFile region = RegionFile.open(s.file())) {
+                for (int i = 0; i < 1024; i++) {
+                    if (!region.has(i)) continue;
+                    if (!keep.contains(region.cx(i), region.cz(i))) { others++; continue; }
+                    chunks.set(i);
+                    bytes += region.kilobytes(i) * 1024L;
+                }
+            }
+            if (s.kind().equals("region")) removed.addAndGet(others);
+            if (!chunks.isEmpty()) out.add(new RegionTask(s.dimension(), s.kind(), s.file(), inCopy(s.file()), chunks, bytes));
+        });
         return out;
     }
 
-    private void writeRegion(RegionTask t) throws IOException {
-        ChunkSet keep = options.keep().get(t.dimension().key());
+    /**
+     * Copies the chunks as they are stored. Then collects them from the original once more, and compares that with every byte that is
+     * in the copy now. Returns false when that has to be looked at chunk by chunk.
+     */
+    private boolean copyRegion(RegionTask t, Memory memory) throws IOException {
+        BitSet written;
+        try (RegionFile source = RegionFile.open(t.source())) {
+            RegionFile.Packed packed = source.pack(t.chunks(), memory.original);
+            memory.original = packed.file();
+            written = packed.chunks();
+            BitSet damaged = (BitSet) t.chunks().clone(); // the game can't read these either and generates them again
+            damaged.andNot(written);
+            if (t.terrain()) {
+                kept.addAndGet(written.cardinality());
+                synchronized (skippedAsDamaged) { damaged.stream().forEach(i -> skippedAsDamaged.get(t.dimension().key()).add(source.cx(i), source.cz(i))); }
+            }
+            if (written.isEmpty()) return true;
+            if (packed.external())
+                for (int i : written.stream().toArray())
+                    if (source.isExternal(i)) Files.copy(source.externalFile(i), t.copy().resolveSibling(source.externalFile(i).getFileName()));
+            try (FileChannel out = FileChannel.open(t.copy(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) { while (packed.file().hasRemaining()) out.write(packed.file()); }
+            if (packed.external()) return false;
+        }
+        try (RegionFile source = RegionFile.open(t.source()); FileChannel in = FileChannel.open(t.copy())) {
+            ByteBuffer original = source.pack(t.chunks(), memory.original).file();
+            memory.original = original;
+            if (in.size() != original.remaining()) return false;
+            for (int at = 0, n; at < original.limit(); at += n) {
+                n = in.read(memory.copy.clear());
+                if (n <= 0 || !memory.copy.flip().equals(original.slice(at, Math.min(n, original.limit() - at)))) return false;
+            }
+            return true;
+        }
+    }
+
+    private void writeWithoutMarks(RegionTask t) throws IOException {
         List<RegionWriter.Entry> entries = new ArrayList<>();
         try (RegionFile region = RegionFile.open(t.source())) {
-            for (int i = 0; i < 1024; i++) {
-                if (!region.has(i)) continue;
-                int cx = region.cx(i), cz = region.cz(i);
-                if (!keep.contains(cx, cz)) {
-                    if (t.terrain()) removed.incrementAndGet();
-                    continue;
-                }
-                RawChunk raw;
+            for (int i : t.chunks().stream().toArray()) {
                 try {
-                    raw = region.raw(i);
-                } catch (IOException damaged) { // the game can't read it either and generates it again
-                    if (t.terrain()) synchronized (skippedAsDamaged) { skippedAsDamaged.get(t.dimension().key()).add(cx, cz); }
-                    continue;
-                }
-                if (t.terrain()) {
+                    entries.add(new RegionWriter.Entry(i, withoutMark(region.raw(i)), region.timestamp(i)));
                     kept.incrementAndGet();
-                    if (options.sharp() && options.server() == null) raw = withoutMark(raw);
+                } catch (IOException damaged) { // the game can't read it either and generates it again
+                    synchronized (skippedAsDamaged) { skippedAsDamaged.get(t.dimension().key()).add(region.cx(i), region.cz(i)); }
                 }
-                entries.add(new RegionWriter.Entry(i, raw, region.timestamp(i)));
             }
             if (!entries.isEmpty()) RegionWriter.write(t.copy(), region.rx(), region.rz(), entries);
         }
@@ -242,12 +303,11 @@ public final class WorldCopy {
 
     /** Reads the written region back: kept chunks are there and identical (but for old-chunk marks), nothing else is. */
     private void verifyRegion(RegionTask t, List<String> problems) throws IOException {
-        ChunkSet keep = options.keep().get(t.dimension().key());
         try (RegionFile source = RegionFile.open(t.source()); RegionFile copy = Files.exists(t.copy()) ? RegionFile.open(t.copy()) : null) {
             for (int i = 0; i < 1024; i++) {
                 boolean there = copy != null && copy.has(i);
                 String chunk = t.dimension().label() + " " + t.kind() + " chunk " + source.cx(i) + ", " + source.cz(i);
-                if (!source.has(i) || !keep.contains(source.cx(i), source.cz(i))) {
+                if (!t.chunks().get(i)) {
                     if (there) problems.add(chunk + " should be gone");
                     continue;
                 }
@@ -268,14 +328,7 @@ public final class WorldCopy {
 
     // ------------------------------------------------------------------ before and after
 
-    private void checkSpace(long plainBytes, List<RegionTask> tasks) throws IOException {
-        long needed = plainBytes;
-        for (RegionTask t : tasks) {
-            ChunkSet keep = options.keep().get(t.dimension().key());
-            try (RegionFile region = RegionFile.open(t.source())) {
-                for (int i = 0; i < 1024; i++) if (region.has(i) && keep.contains(region.cx(i), region.cz(i))) needed += region.kilobytes(i) * 1024L;
-            }
-        }
+    private void checkSpace(long needed) throws IOException {
         FileStore store = Files.getFileStore(work);
         long free = store.getUsableSpace(), spare = 200L << 20;
         if (free < needed + spare) throw new IOException("Not enough disk space: the new world needs " + megabytes(needed) + " and " + megabytes(free) + " is free.");
@@ -301,7 +354,7 @@ public final class WorldCopy {
         }
     }
 
-    private void deleteUnfinished(Exception because) {
+    private void deleteUnfinished(Throwable because) {
         try {
             if (Files.exists(work.resolve(World.UNFINISHED))) deleteTree(work);
         } catch (IOException e) {

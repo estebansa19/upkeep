@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.file.*;
+import java.nio.file.attribute.FileTime;
 import java.util.*;
 import java.util.stream.Stream;
 
@@ -17,13 +18,15 @@ public final class World {
     public final String versionName;
     public final int dataVersion;
     public final long lastPlayed;
+    private final FileTime saved;    // when level.dat was
     public final Long seed;
     public final List<Dimension> dimensions;
     private final int[] spawn;       // x, y, z
     private final String spawnDimension;
 
-    private World(Path dir, Map<String, Object> data, Long seed, List<Dimension> dims) {
+    private World(Path dir, FileTime saved, Map<String, Object> data, Long seed, List<Dimension> dims) {
         this.dir = dir;
+        this.saved = saved;
         this.levelName = Optional.ofNullable(Nbt.string(data, "LevelName")).orElse(dir.getFileName().toString());
         Map<String, Object> ver = Nbt.compound(data, "Version");
         this.versionName = ver == null ? "unknown" : Optional.ofNullable(Nbt.string(ver, "Name")).orElse("unknown");
@@ -52,6 +55,7 @@ public final class World {
     public static World open(Path dir) throws IOException {
         dir = dir.toAbsolutePath().normalize();
         if (!isWorld(dir)) throw new IOException("no level.dat in " + dir);
+        FileTime saved = Files.getLastModifiedTime(dir.resolve("level.dat"));
         Map<String, Object> root = Nbt.readFile(dir.resolve("level.dat"));
         Map<String, Object> data = Optional.ofNullable(Nbt.compound(root, "Data")).orElse(root);
 
@@ -66,7 +70,13 @@ public final class World {
         }
         if (seed == null && data.get("RandomSeed") instanceof Number n) seed = n.longValue();
 
-        return new World(dir, data, seed, findDimensions(dir));
+        return new World(dir, saved, data, seed, findDimensions(dir));
+    }
+
+    /** Whether this is what {@link #open} would find in {@code folder} now. */
+    public boolean isCurrent(Path folder) throws IOException {
+        World now = open(folder);
+        return dir.equals(now.dir) && saved.equals(now.saved) && dimensions.toString().equals(now.dimensions.toString());
     }
 
     static List<Dimension> findDimensions(Path dir) throws IOException {

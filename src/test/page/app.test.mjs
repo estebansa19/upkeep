@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -134,6 +134,10 @@ test('the app', { skip, timeout: 180_000 }, async (t) => {
     const before = await saved();
     await page.click('[data-mode=regenerate]');
     await page.click('[data-brush=box]');
+    await page.run(() => { // the browser gives up what is on its way when the page closes
+      const real = window.fetch;
+      window.fetch = (address, options) => (address.startsWith('/api/edit') ? new Promise(() => {}) : real(address, options));
+    });
     await page.drag([[700, 300], [1100, 600]]);
     await page.send('Page.reload');
     await page.untilText('#checkSummary', /stays|lost/);
@@ -147,6 +151,74 @@ test('the app', { skip, timeout: 180_000 }, async (t) => {
     await page.click('.toast button', 'Undo');
     await until('my own selection', async () => await saved() === mine);
     await page.click('#followAgain');
+    await until('the suggestions', async () => /automatic=true/.test(await saved()));
+    await until('the page to show them', async () => !await page.shows('#handMade'));
+  });
+
+  await step('shows what is saved when something changes while an answer is on its way', async () => {
+    const agrees = async (what) => {
+      const [shown, kept] = await page.run(async () => {
+        const { get } = await import('./api.js'), { places, keep } = await get('plan', { dimension: 'overworld' }), { Chunks } = await import('./chunks.js');
+        return [[...document.querySelectorAll('.place input')].map((e) => e.checked), places.map((p) => Chunks.from(p.core).shared(Chunks.from(keep)) > 0)];
+      });
+      assert.deepEqual(shown, kept, what);
+      return shown;
+    };
+    await page.run(() => { // answers with a whole selection come late
+      const { fetch } = window;
+      window.late = 0;
+      window.fetch = async (address, ...rest) => {
+        const answer = await fetch(address, ...rest);
+        if (/api\/(follow|plan)/.test(address)) {
+          await new Promise((done) => setTimeout(done, 600));
+          window.late++;
+        }
+        return answer;
+      };
+    });
+    const change = async (start) => {
+      await page.run(() => { window.late = 0; });
+      await start();
+      await new Promise((done) => setTimeout(done, 200));
+      await page.click('.place input');
+      await page.untilText('#checkSummary', /Storage would be lost/);
+      await until('the late answer', () => page.run(() => window.late > 0));
+      await new Promise((done) => setTimeout(done, 1500));
+    };
+    await change(() => page.run(() => { const e = document.querySelector('#margin'); e.dispatchEvent(new Event('change')); }));
+    assert.equal((await agrees('after going back to the suggestions'))[0], false);
+    await page.click('.place input');
+    await page.untilText('#checkSummary', /Everything you built stays/);
+    const [region] = (await readdir(world, { recursive: true })).filter((f) => /overworld.region.r\.[-\d.]+mca$/.test(f));
+    await utimes(join(world, region), new Date(), new Date(Date.now() + 30_000)); // somebody played
+    await change(() => page.run(() => dispatchEvent(new Event('focus'))));
+    assert.equal((await agrees('after the world was read again'))[0], false);
+    await page.click('.place input');
+    await page.untilText('#checkSummary', /Everything you built stays/);
+    await until('the suggestions', async () => /automatic=true/.test(await saved()));
+  });
+
+  await step('keeps a change that is made while the world changes on disk', async () => {
+    await page.run(() => { // changes take long to reach the program
+      const { fetch } = window;
+      window.plans = 0;
+      window.fetch = async (address, ...rest) => {
+        if (/api\/edit/.test(address)) await new Promise((done) => setTimeout(done, 700));
+        const answer = await fetch(address, ...rest);
+        if (/api\/plan/.test(address)) window.plans++;
+        return answer;
+      };
+    });
+    await page.click('.place input');
+    const [region] = (await readdir(world, { recursive: true })).filter((f) => /overworld.region.r\.[-\d.]+mca$/.test(f));
+    await utimes(join(world, region), new Date(), new Date(Date.now() + 60_000)); // somebody played
+    await page.run(() => dispatchEvent(new Event('focus')));
+    await until('the plan to be loaded again', () => page.run(() => window.plans > 0 && !document.querySelector('.place input').disabled));
+    assert.equal(await page.run(() => document.querySelector('.place input').checked), false);
+    await page.untilText('#checkSummary', /Storage would be lost/);
+    assert.match(await saved(), /automatic=false/);
+    await page.click('.place input');
+    await page.untilText('#checkSummary', /Everything you built stays/);
     await until('the suggestions', async () => /automatic=true/.test(await saved()));
   });
 
@@ -209,6 +281,8 @@ test('the app', { skip, timeout: 180_000 }, async (t) => {
     await page.untilText('#checkSummary', /Everything you built stays/);
     assert.ok(await page.shows('.place'), 'never says so before the places are listed');
     await until('green land', async () => await green() > 0.2);
+    const [open] = await page.run(() => performance.getEntriesByType('resource').filter((e) => /api\/land/.test(e.name)).map((e) => new URL(e.name).searchParams.get('world')).slice(-1));
+    page.errors = page.errors.filter((e) => !(/status of 400/.test(e) && !e.includes(`world=${open}&`))); // questions about the other world that came too late are refused
   });
 
   await step('remembers worlds outside the launcher folders', async () => {
@@ -219,6 +293,43 @@ test('the app', { skip, timeout: 180_000 }, async (t) => {
     await page.untilText('#worldName', /Demo/);
     await page.untilText('#checkSummary', /Everything you built stays/);
     await until('its own land again', async () => await green() < 0.05);
+  });
+
+  await step('lists places while the world is read, and nothing moves under the mouse', async () => {
+    const { identifier } = await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `(${() => {
+      const { fetch } = window; // reading takes until finish() is called, and what is found so far is in another order
+      window.EventSource = class extends EventSource {
+        set onmessage(listen) {
+          super.onmessage = (e) => {
+            const state = JSON.parse(e.data);
+            window.finish = () => { window.finished = true; listen(e); };
+            if (!window.finished) for (const scan of Object.values(state.scan ?? {})) scan.ready = false;
+            listen({ data: JSON.stringify(state) });
+          };
+        }
+      };
+      window.fetch = async (address, ...rest) => {
+        const answer = await fetch(address, ...rest);
+        if (!/api\/found/.test(address)) return answer;
+        const plan = await answer.json();
+        return Response.json({ ...plan, places: plan.places.reverse() });
+      };
+    }})()` });
+    const names = () => page.run(() => [...document.querySelectorAll('.place b')].map((e) => e.textContent));
+    await page.send('Page.reload');
+    await until('the places', () => page.shows('.place'));
+    const early = await names();
+    assert.match(await page.text('#places'), /Looking for/);
+    assert.ok(await page.run(() => [...document.querySelectorAll('.place input')].every((e) => e.disabled)), 'nothing can be changed yet');
+    const { x, y } = await page.find('.place:nth-child(2) .show');
+    await page.hover(x, y);
+    await page.run(() => window.finish());
+    await page.untilText('#checkSummary', /Everything you built stays/);
+    assert.deepEqual(await names(), early, 'the mouse is on the list');
+    await page.hover(700, 400);
+    assert.deepEqual(await names(), early.toReversed());
+    assert.ok(await page.run(() => [...document.querySelectorAll('.place input')].every((e) => !e.disabled)));
+    await page.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
   });
 
   await step('says when Upkeep is gone', async () => {

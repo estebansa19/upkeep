@@ -18,14 +18,20 @@ export class Plan {
   /** Whether this is exactly what is suggested. Then new builds are kept too, without asking. */
   automatic = true;
 
+  /** Goes up with every change somebody makes. */
+  changes = 0;
+
   /** onChange gets the keys of the regions that changed. */
   constructor(onChange) { this.#onChange = onChange; }
 
   /** Takes over what the program answered. With `undoable`, what was kept until now can be brought back. */
   load({ keep, places, regenerate, margin }, { undoable = false } = {}) {
-    const before = this.keep;
+    const before = this.keep, known = new Map(this.places.map((p) => [p.id, p])); // whoever shows a place can go on when it is the same
     this.keep = Chunks.from(keep);
-    this.places = places.map((p) => ({ ...p, core: Chunks.from(p.core), area: Chunks.from(p.area) }));
+    this.places = places.map((p) => {
+      const id = JSON.stringify(p);
+      return known.get(id) ?? { ...p, id, core: Chunks.from(p.core), area: Chunks.from(p.area) };
+    });
     Object.assign(this, { regenerate, margin });
     this.#suggested = new Chunks();
     for (const place of this.places) place.area.forEach((cx, cz) => this.#suggested.set(cx, cz, true));
@@ -44,6 +50,9 @@ export class Plan {
     edit();
     this.end();
   }
+
+  /** Whether somebody is painting right now. */
+  get changing() { return this.#before !== null; }
 
   begin() { this.#before = new Map(); }
 
@@ -89,6 +98,7 @@ export class Plan {
   }
 
   #changed(keys) {
+    this.changes++;
     this.automatic = this.keep.equals(this.#suggested);
     this.#onChange([...keys]);
   }
